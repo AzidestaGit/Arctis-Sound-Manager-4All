@@ -970,6 +970,7 @@ class AudioCard(QWidget):
                 color: {fg};
                 border: 1px solid {border};
                 border-radius: 8px;
+                padding: 0px;
                 font-size: 9.5pt;
                 font-weight: bold;
             }}

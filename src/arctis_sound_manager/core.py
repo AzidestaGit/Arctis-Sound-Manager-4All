@@ -4237,8 +4237,13 @@ class CoreEngine:
         is not there. That is why redirect_audio_on_disconnect exists to hand
         the default back when it goes away.
         """
-        device_state.set_headset_online(self.is_device_online())
-        if not self.general_settings.redirect_audio_on_connect or not self.is_device_online():
+        online = self.is_device_online()
+        device_state.set_headset_online(online)
+        if not online:
+            if getattr(self.general_settings, 'redirect_audio_on_disconnect', False) is True:
+                self._reconcile_endpoint_swap_links()
+            return
+        if not self.general_settings.redirect_audio_on_connect:
             return
 
         if getattr(self.general_settings, 'redirect_disconnect_mode', 0) == 1:
@@ -4309,21 +4314,27 @@ class CoreEngine:
         if timer is not None:
             timer.cancel()
 
+    def _reconcile_endpoint_swap_links(self) -> None:
+        if getattr(self.general_settings, 'redirect_disconnect_mode', 0) != 1:
+            return
+        try:
+            reconcile = getattr(self, "reconcile_channel_links", None)
+            if callable(reconcile):
+                reconcile()
+            else:
+                from arctis_sound_manager.sonar_to_pipewire import (
+                    ensure_physical_output_links, ensure_spatial_eq_links,
+                )
+                ensure_spatial_eq_links()
+                ensure_physical_output_links()
+        except Exception as exc:
+            if hasattr(self, "logger") and self.logger is not None:
+                self.logger.debug("endpoint-swap channel relink failed: %r", exc)
+
     def _apply_disconnect_redirect(self, redirect_device: str) -> None:
         endpoint_mode = getattr(self.general_settings, 'redirect_disconnect_mode', 0) == 1
         if endpoint_mode:
-            try:
-                reconcile = getattr(self, "reconcile_channel_links", None)
-                if callable(reconcile):
-                    reconcile()
-                else:
-                    from arctis_sound_manager.sonar_to_pipewire import (
-                        ensure_physical_output_links, ensure_spatial_eq_links,
-                    )
-                    ensure_spatial_eq_links()
-                    ensure_physical_output_links()
-            except Exception as exc:
-                self.logger.debug("endpoint-swap on disconnect failed: %r", exc)
+            self._reconcile_endpoint_swap_links()
             self.pa_audio_manager.redirect_audio(redirect_device, move_streams=False)
         else:
             self.pa_audio_manager.redirect_audio(redirect_device)
@@ -4370,6 +4381,11 @@ class CoreEngine:
 
         if is_steelseries_alsa or is_arctis_owned:
             self._apply_disconnect_redirect(redirect_device)
+        else:
+            # Even when the system default sink is already external (e.g. Pebble V3),
+            # endpoint-swap mode still needs to re-link Arctis_Game/Chat/Media outputs
+            # away from the offline headset.
+            self._reconcile_endpoint_swap_links()
 
     def follow_disconnect_target(self) -> None:
         """The disconnect device was changed, or the redirect switched on,
@@ -4397,6 +4413,8 @@ class CoreEngine:
                 self.logger.info("Disconnect device changed while the headset is away — "
                                  "moving the sound to %s", target)
                 self._apply_disconnect_redirect(target)
+            else:
+                self._reconcile_endpoint_swap_links()
             return
         self.redirect_audio_on_disconnect()
 

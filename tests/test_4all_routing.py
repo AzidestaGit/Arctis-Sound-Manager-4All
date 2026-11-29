@@ -515,3 +515,65 @@ def test_profile_round_trips_channel_listeners_and_backward_compat(tmp_path, mon
         "volumes": {},
     }))
     assert pm.Profile.load(legacy).channel_listeners == {}
+
+
+# ── 11. Endpoint-swap default, already-external default sink, and offline startup ──
+
+
+def test_redirect_disconnect_mode_defaults_to_endpoint_swap():
+    gs = GeneralSettings()
+    assert gs.redirect_disconnect_mode == 1
+    cfg = next(c for c in GeneralSettings.settings_config if c.name == "redirect_disconnect_mode")
+    assert cfg.default_value == 1
+
+
+def test_disconnect_reconciles_channel_links_even_when_default_sink_already_external():
+    from arctis_sound_manager.core import CoreEngine
+
+    engine = CoreEngine.__new__(CoreEngine)
+    engine.logger = MagicMock()
+    engine.general_settings = SimpleNamespace(
+        redirect_audio_on_disconnect=True,
+        redirect_audio_on_disconnect_device="Pebble V3",
+        redirect_disconnect_mode=1,
+    )
+    engine.pa_audio_manager = MagicMock()
+    engine.pa_audio_manager.get_default_device.return_value = SimpleNamespace(
+        name="alsa_output.usb-ACTIONS_Pebble_V3-00.analog-stereo",
+        proplist={"node.nick": "Pebble V3", "device.vendor.id": "0x10d6"},
+    )
+    engine.reconcile_channel_links = MagicMock()
+
+    device_state.set_headset_online(True)
+    try:
+        engine.redirect_audio_on_disconnect()
+        assert device_state.is_headset_online() is False
+        engine.reconcile_channel_links.assert_called_once()
+        engine.pa_audio_manager.redirect_audio.assert_not_called()
+    finally:
+        device_state.set_headset_online(True)
+
+
+def test_startup_already_offline_reconciles_endpoint_swap_links():
+    from arctis_sound_manager.core import CoreEngine
+
+    engine = CoreEngine.__new__(CoreEngine)
+    engine.logger = MagicMock()
+    engine.is_device_online = MagicMock(return_value=False)
+    engine.general_settings = SimpleNamespace(
+        redirect_audio_on_connect=False,
+        redirect_audio_on_disconnect=True,
+        redirect_audio_on_disconnect_device="Pebble V3",
+        redirect_disconnect_mode=1,
+    )
+    engine.pa_audio_manager = MagicMock()
+    engine.reconcile_channel_links = MagicMock()
+
+    device_state.set_headset_online(True)
+    try:
+        engine.redirect_to_media_sink()
+        assert device_state.is_headset_online() is False
+        engine.reconcile_channel_links.assert_called_once()
+        engine.pa_audio_manager.redirect_audio.assert_not_called()
+    finally:
+        device_state.set_headset_online(True)

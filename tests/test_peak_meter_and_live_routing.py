@@ -356,6 +356,7 @@ def test_audio_card_direct_listeners_menu_add_toggle_and_remove(routing_files, m
         )
         assert not card._listeners_btn.isHidden()
         assert card._listeners_btn.text() == "+"
+        assert "padding: 0px" in card._listeners_btn.styleSheet()
 
         # Add listener via menu
         menu = card._build_listeners_menu()
