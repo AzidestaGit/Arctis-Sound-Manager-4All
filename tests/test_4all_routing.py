@@ -345,3 +345,88 @@ def test_routing_rules_evaluates_jinja2_template(tmp_path, monkeypatch):
         "listeners": [{"sink": "alsa_output.hdmi-tv", "surround": True}],
     }
     assert routing_rules.evaluate_channel_rule("media", data=dump, headset_online=False, dac_connected=True) is None
+
+
+# ── 8. Non-Sonar (sonar=False) direct loopback routing & listeners ───────────
+
+
+def test_direct_loopback_targets_sonar_vs_simple_mode(routing_env, monkeypatch):
+    from arctis_sound_manager.core import _resolve_direct_loopback_targets
+    from arctis_sound_manager.loopback_manager import LoopbackSpec
+
+    monkeypatch.setattr(
+        s2p, "_read_disconnect_routing_settings",
+        lambda: (True, 1, "pebble", False),
+    )
+    cl.add_channel_listener("game", "pebble", surround=False)
+
+    sonar_spec = LoopbackSpec(
+        channel="game",
+        capture_name="Arctis_Game",
+        playback_name="Arctis_Game_sink_out",
+        target="effect_input.sonar-game-eq",
+        description="Game",
+        surround=True,
+    )
+    simple_spec = LoopbackSpec(
+        channel="game",
+        capture_name="Arctis_Game",
+        playback_name="Arctis_Game_sink_out",
+        target="headset_game",
+        description="Game",
+        surround=False,
+    )
+
+    # Sonar spec always feeds its fixed EQ input node regardless of headset state
+    device_state.set_headset_online(False)
+    assert _resolve_direct_loopback_targets(sonar_spec, data=[]) == ("effect_input.sonar-game-eq", ())
+
+    # Simple mode + headset online -> headset primary + pebble listener
+    device_state.set_headset_online(True)
+    assert _resolve_direct_loopback_targets(simple_spec, data=[]) == ("headset_game", ("pebble",))
+
+    # Simple mode + headset offline + endpoint-swap -> pebble primary, deduplicated from listeners
+    device_state.set_headset_online(False)
+    assert _resolve_direct_loopback_targets(simple_spec, data=[]) == ("pebble", ())
+
+
+def test_reconcile_channel_links_updates_non_sonar_loopbacks_and_listeners(routing_env, monkeypatch):
+    from arctis_sound_manager.core import CoreEngine
+    from arctis_sound_manager.loopback_manager import LoopbackSpec
+
+    monkeypatch.setattr(
+        s2p, "_read_disconnect_routing_settings",
+        lambda: (True, 1, "pebble", False),
+    )
+    cl.add_channel_listener("media", "hdmi_tv", surround=False)
+
+    specs = {
+        "game": LoopbackSpec("game", "Arctis_Game", "Arctis_Game_sink_out", "headset_game", "Game"),
+        "chat": LoopbackSpec("chat", "Arctis_Chat", "Arctis_Chat_sink_out", "headset_chat", "Chat"),
+        "media": LoopbackSpec("media", "Arctis_Media", "Arctis_Media_sink_out", "headset_game", "Media"),
+    }
+
+    class _FakeLM:
+        def specs(self):
+            return specs
+
+        def is_running(self, ch):
+            return ch in specs
+
+    engine = CoreEngine.__new__(CoreEngine)
+    engine.loopback_manager = _FakeLM()
+
+    calls = []
+    monkeypatch.setattr(
+        pw_utils, "ensure_loopback_link",
+        lambda src, dst, data=None, outcome=None, extra_targets=(): calls.append((src, dst, tuple(extra_targets))) or True,
+    )
+    monkeypatch.setattr(s2p, "ensure_spatial_eq_links", lambda data=None: {})
+    monkeypatch.setattr(s2p, "ensure_physical_output_links", lambda data=None: {})
+
+    device_state.set_headset_online(False)
+    engine.reconcile_channel_links(data=[])
+
+    assert ("Arctis_Game_sink_out", "pebble", ()) in calls
+    assert ("Arctis_Chat_sink_out", "pebble", ()) in calls
+    assert ("Arctis_Media_sink_out", "pebble", ("hdmi_tv",)) in calls

@@ -85,10 +85,14 @@ class ArctisManagerDbusConfigService(ServiceInterface):
         which is what makes a device switch immediate instead of a rebuild.
         """
         def _apply() -> None:
-            from arctis_sound_manager.sonar_to_pipewire import (
-                ensure_physical_output_links, ensure_spatial_eq_links)
-            ensure_spatial_eq_links()
-            ensure_physical_output_links()
+            reconcile = getattr(self.core_engine, "reconcile_channel_links", None)
+            if callable(reconcile):
+                reconcile()
+            else:
+                from arctis_sound_manager.sonar_to_pipewire import (
+                    ensure_physical_output_links, ensure_spatial_eq_links)
+                ensure_spatial_eq_links()
+                ensure_physical_output_links()
 
         await asyncio.get_running_loop().run_in_executor(None, _apply)
         return True
@@ -710,11 +714,15 @@ class ArctisManagerDbusSettingsService(ServiceInterface):
                 # still be touching PulseAudio after the call returned.
                 try:
                     if setting in ('redirect_disconnect_mode', 'redirect_disconnect_surround'):
-                        from arctis_sound_manager.sonar_to_pipewire import (
-                            ensure_physical_output_links, ensure_spatial_eq_links,
-                        )
-                        ensure_spatial_eq_links()
-                        ensure_physical_output_links()
+                        reconcile = getattr(self.core_engine, "reconcile_channel_links", None)
+                        if callable(reconcile):
+                            reconcile()
+                        else:
+                            from arctis_sound_manager.sonar_to_pipewire import (
+                                ensure_physical_output_links, ensure_spatial_eq_links,
+                            )
+                            ensure_spatial_eq_links()
+                            ensure_physical_output_links()
                     self.core_engine.follow_disconnect_target()
                 except Exception:
                     self.logger.warning("Could not follow the new disconnect device", exc_info=True)

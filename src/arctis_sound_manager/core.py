@@ -371,6 +371,31 @@ def sanitise_eq_bands(bands, logger, range_db: int = 10) -> list[int] | None:
     return cleaned
 
 
+def _resolve_direct_loopback_targets(
+    spec, data: list | None = None,
+) -> tuple[str, tuple[str, ...]]:
+    """Resolve ``(primary_target, extra_listener_targets)`` for a loopback *spec*.
+
+    In Sonar mode (``spec.target`` starts with ``"effect_input.sonar-"``), the
+    loopback always feeds its fixed EQ input node and downstream chain passes
+    handle destination/listeners. In simple/Hardware-EQ mode (``sonar=False``),
+    the loopback feeds physical outputs directly, so ``channel_destination``
+    and ``_channel_listeners_split`` decide its live targets.
+    """
+    target = getattr(spec, "target", "") or ""
+    if not target or target.startswith("effect_input.sonar-"):
+        return target, ()
+    try:
+        from arctis_sound_manager.sonar_to_pipewire import (
+            _channel_listeners_split, channel_destination,
+        )
+        dest = channel_destination(spec.channel, data) or target
+        stereo_l, surround_l = _channel_listeners_split(spec.channel, dest, data)
+        return dest, tuple((*stereo_l, *surround_l))
+    except Exception:
+        return target, ()
+
+
 class CoreEngine:
     logger: logging.Logger
     device_configurations: list[DeviceConfiguration]
@@ -888,13 +913,20 @@ class CoreEngine:
         run_in_executor), so the short sleeps here never stall the loop.
         """
         from arctis_sound_manager.pw_utils import ensure_loopback_link
-        pending = {s.playback_name: s.target for s in specs if getattr(s, "target", None)}
+        pending = {s.playback_name: s for s in specs if getattr(s, "target", None)}
         for _ in range(max(1, attempts)):
             if not pending:
                 break
-            for pb_name, target in list(pending.items()):
+            for pb_name, spec in list(pending.items()):
                 try:
-                    if ensure_loopback_link(pb_name, target):
+                    dest, extra = _resolve_direct_loopback_targets(spec)
+                    if not dest:
+                        continue
+                    linked = (
+                        ensure_loopback_link(pb_name, dest, extra_targets=extra)
+                        if extra else ensure_loopback_link(pb_name, dest)
+                    )
+                    if linked:
                         pending.pop(pb_name, None)
                 except Exception:
                     pass
@@ -905,6 +937,32 @@ class CoreEngine:
                 "_link_loopbacks: %d loopback(s) not linkable yet, leaving to "
                 "watchdog: %s", len(pending), list(pending),
             )
+
+    def reconcile_channel_links(self, data: list | None = None) -> None:
+        """Re-link channel outputs across both non-Sonar direct loopbacks and Sonar EQ chains."""
+        from arctis_sound_manager.pw_utils import ensure_loopback_link
+        from arctis_sound_manager.sonar_to_pipewire import (
+            ensure_physical_output_links, ensure_spatial_eq_links,
+        )
+
+        lm = getattr(self, "loopback_manager", None)
+        if lm is not None:
+            for channel, spec in lm.specs().items():
+                if not lm.is_running(channel):
+                    continue
+                target = getattr(spec, "target", "") or ""
+                if not target or target.startswith("effect_input.sonar-"):
+                    continue
+                dest, extra = _resolve_direct_loopback_targets(spec, data)
+                if not dest:
+                    continue
+                if extra:
+                    ensure_loopback_link(spec.playback_name, dest, data, extra_targets=extra)
+                else:
+                    ensure_loopback_link(spec.playback_name, dest, data)
+
+        ensure_spatial_eq_links(data=data)
+        ensure_physical_output_links(data=data)
 
     _MICRO_CAPTURE_OUT = "effect_output.sonar-micro-eq"
 
@@ -1743,15 +1801,24 @@ class CoreEngine:
                         # it tears down any stray link. This replaces the old
                         # pw-metadata relink that fought WirePlumber's policy; with
                         # autoconnect off there is nothing to fight.
+                        eff_target, extra_targets = _resolve_direct_loopback_targets(spec, link_data)
                         link_outcome: dict = {}
-                        linked = await asyncio.get_running_loop().run_in_executor(
-                            None,
-                            ensure_loopback_link,
-                            spec.playback_name,
-                            spec.target,
-                            link_data,
-                            link_outcome,
-                        )
+                        if extra_targets:
+                            linked = await asyncio.get_running_loop().run_in_executor(
+                                None,
+                                lambda pb=spec.playback_name, dt=eff_target, ex=extra_targets: ensure_loopback_link(
+                                    pb, dt, link_data, link_outcome, extra_targets=ex,
+                                ),
+                            )
+                        else:
+                            linked = await asyncio.get_running_loop().run_in_executor(
+                                None,
+                                ensure_loopback_link,
+                                spec.playback_name,
+                                eff_target,
+                                link_data,
+                                link_outcome,
+                            )
                         if linked:
                             _none_ticks.pop(channel, None)
                             _target_absent_ticks.pop(channel, None)
@@ -1819,10 +1886,10 @@ class CoreEngine:
                         # — it would just re-orphan. Count "target absent" ticks and
                         # escalate to ensure_filter_chain_healthy() so safe mode can
                         # be armed.
-                        if spec.target:
+                        if eff_target and eff_target.startswith("effect_input."):
                             from arctis_sound_manager.pw_utils import pw_node_exists
                             target_exists = await asyncio.get_running_loop().run_in_executor(
-                                None, pw_node_exists, spec.target,
+                                None, pw_node_exists, eff_target,
                             )
                             if not target_exists:
                                 ta_count = _target_absent_ticks.get(channel, 0) + 1
@@ -1831,7 +1898,7 @@ class CoreEngine:
                                     "_loopback_watchdog: loopback '%s' unlinkable and "
                                     "target '%s' absent from PW graph (filter-chain "
                                     "dead?) — ticks=%d, skipping recreate",
-                                    channel, spec.target, ta_count,
+                                    channel, eff_target, ta_count,
                                 )
                                 if ta_count >= _TARGET_ABSENT_TICKS:
                                     _target_absent_ticks.pop(channel, None)
@@ -4176,11 +4243,15 @@ class CoreEngine:
 
         if getattr(self.general_settings, 'redirect_disconnect_mode', 0) == 1:
             try:
-                from arctis_sound_manager.sonar_to_pipewire import (
-                    ensure_physical_output_links, ensure_spatial_eq_links,
-                )
-                ensure_spatial_eq_links()
-                ensure_physical_output_links()
+                reconcile = getattr(self, "reconcile_channel_links", None)
+                if callable(reconcile):
+                    reconcile()
+                else:
+                    from arctis_sound_manager.sonar_to_pipewire import (
+                        ensure_physical_output_links, ensure_spatial_eq_links,
+                    )
+                    ensure_spatial_eq_links()
+                    ensure_physical_output_links()
             except Exception as exc:
                 self.logger.debug("redirect_to_media_sink: channel relink failed: %r", exc)
 
@@ -4242,11 +4313,15 @@ class CoreEngine:
         endpoint_mode = getattr(self.general_settings, 'redirect_disconnect_mode', 0) == 1
         if endpoint_mode:
             try:
-                from arctis_sound_manager.sonar_to_pipewire import (
-                    ensure_physical_output_links, ensure_spatial_eq_links,
-                )
-                ensure_spatial_eq_links()
-                ensure_physical_output_links()
+                reconcile = getattr(self, "reconcile_channel_links", None)
+                if callable(reconcile):
+                    reconcile()
+                else:
+                    from arctis_sound_manager.sonar_to_pipewire import (
+                        ensure_physical_output_links, ensure_spatial_eq_links,
+                    )
+                    ensure_spatial_eq_links()
+                    ensure_physical_output_links()
             except Exception as exc:
                 self.logger.debug("endpoint-swap on disconnect failed: %r", exc)
             self.pa_audio_manager.redirect_audio(redirect_device, move_streams=False)
