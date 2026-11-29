@@ -75,6 +75,7 @@ def _save_hidden_apps(keys: set[str]) -> None:
     tmp.replace(HIDDEN_APPS_FILE)
 
 from arctis_sound_manager.gui.app_icons import app_icon, icon_hint
+from arctis_sound_manager.gui.channel_outputs import describe_channel_routing
 from arctis_sound_manager.gui.components import (
     AUX_ICON,
     MIC_ICON,
@@ -90,6 +91,7 @@ from arctis_sound_manager.gui.components import (
 )
 from arctis_sound_manager.gui.fader_slider import (FADER_HANDLE_QSS, FADER_HANDLE_QSS_H,
                                                    FaderSlider)
+from arctis_sound_manager.gui.peak_meter import PeakLevelMonitor, StereoLevelMeter
 from arctis_sound_manager.gui.qt_widgets.q_toggle import QToggle
 from arctis_sound_manager.gui.search_pick_dialog import SearchPickDialog
 import arctis_sound_manager.gui.theme as _theme
@@ -120,6 +122,7 @@ from arctis_sound_manager.pactl import (apply_mix_to_streams, micro_source_optio
                                         mix_stream_levels)
 from arctis_sound_manager.power_status import HeadsetPower, normalize_power_value
 from arctis_sound_manager.pw_utils import (
+    PEAK_METER_STREAM_PREFIX,
     app_override_key,
     get_native_streams,
     is_asm_internal_stream,
@@ -541,12 +544,13 @@ class AudioCard(QWidget):
         self._slider.valueChanged.connect(self._on_slider_changed)
 
         # The slider shares a row with an optional read-only gauge (the DAC
-        # wheel on the Master card), hidden until set_hw_gauge() gets a value.
+        # wheel on the Master card), hidden until set_hw_gauge() gets a value,
+        # plus a slim passive stereo level meter beside the fader.
         sliders_row = QWidget()
         sliders_row.setStyleSheet("background: transparent;")
         sliders_layout = QHBoxLayout(sliders_row)
         sliders_layout.setContentsMargins(0, 0, 0, 0)
-        sliders_layout.setSpacing(14)
+        sliders_layout.setSpacing(10)
 
         self._hw_gauge_widget = QWidget()
         self._hw_gauge_widget.setStyleSheet("background: transparent;")
@@ -579,6 +583,13 @@ class AudioCard(QWidget):
         self._hw_gauge_widget.hide()
         sliders_layout.addWidget(self._hw_gauge_widget)
         sliders_layout.addWidget(self._slider)
+
+        self._level_meter = StereoLevelMeter(accent_color)
+        _meter_tip = I18n.translate("ui", "level_meter_tooltip")
+        if not _meter_tip or _meter_tip == "level_meter_tooltip":
+            _meter_tip = "Live audio level (L / R) — passive monitor"
+        self._level_meter.setToolTip(_meter_tip)
+        sliders_layout.addWidget(self._level_meter)
 
         top_layout.addWidget(sliders_row, stretch=1, alignment=Qt.AlignmentFlag.AlignHCenter)
 
@@ -646,6 +657,7 @@ class AudioCard(QWidget):
         self._output_lbl.setContentsMargins(8, 4, 8, 0)
         self._style_output_label()
         self._output_lbl.hide()
+        self._live_routing_sig: tuple[str, str] | None = None
         outer.addWidget(self._output_lbl)
 
         outer.addSpacing(8)
@@ -716,6 +728,7 @@ class AudioCard(QWidget):
         # Slider groove color follows the theme; accent stays per-channel
         self._slider.setStyleSheet(_make_vertical_slider_qss(self._accent))
         self._hw_slider.setStyleSheet(_make_vertical_slider_qss(self._accent))
+        self._level_meter.set_accent(self._accent)
         # Volume label text color
         self._pct_label.setStyleSheet(
             f"color: {_theme.c('TEXT_PRIMARY')}; font-size: 18pt; font-weight: bold; background: transparent;"
@@ -957,8 +970,8 @@ class AudioCard(QWidget):
             # Both a user pick and an automatic fallback/return move the live
             # label; only the former changes the saved device. The Output
             # selector exposes them as separate signals, the per-channel ones
-            # only have target_changed.
-            for signal_name in ("target_changed", "live_target_changed"):
+            # expose target_changed and listeners_changed.
+            for signal_name in ("target_changed", "live_target_changed", "listeners_changed"):
                 signal = getattr(picker, signal_name, None)
                 if signal is not None:
                     # Queued: the combo updates its text after emitting
@@ -971,7 +984,27 @@ class AudioCard(QWidget):
             f"color: {_theme.c('TEXT_SECONDARY')}; font-size: 9pt; background: transparent;"
         )
 
+    def set_meter_levels(self, left: float, right: float) -> None:
+        """Advance this card's passive stereo level meter by one tick."""
+        self._level_meter.set_levels(left, right)
+
+    def set_live_routing(self, label: str, tooltip: str = "") -> None:
+        """Show the channel's live routing summary and detailed hover tooltip."""
+        sig = (label, tooltip)
+        if sig == self._live_routing_sig:
+            return
+        self._live_routing_sig = sig
+        if not label:
+            self._output_lbl.hide()
+            return
+        self._output_lbl.set_full_text(label)
+        if tooltip:
+            self._output_lbl.setToolTip(tooltip)
+        self._output_lbl.show()
+
     def _refresh_output_label(self):
+        if self._live_routing_sig is not None:
+            return
         label = ""
         if self._output_picker is not None and hasattr(self._output_picker, "current_label"):
             label = self._output_picker.current_label()
@@ -992,6 +1025,7 @@ class AudioCard(QWidget):
         if dlg.result() != dlg.DialogCode.Accepted or device_id is None or device_id == current:
             return
         self._output_picker.pick(device_id)
+        self._live_routing_sig = None
         self._refresh_output_label()
 
     def set_disconnected(self):
@@ -1000,6 +1034,7 @@ class AudioCard(QWidget):
         # turned down" when the headset was unplugged (it comes back as it was).
         self._pct_label.setText("—")
         self._slider.setEnabled(False)
+        self._level_meter.reset()
 
     def set_connected(self):
         self._slider.setEnabled(True)
@@ -1710,6 +1745,7 @@ class HomePage(QWidget):
         self._sink_ext = None
         self._ext_device_nick: str | None = None  # from settings
         self._connected = False
+        self._headset_online = True
         self._last_device_name: str = ""
 
         root = QVBoxLayout(self)
@@ -2116,6 +2152,14 @@ class HomePage(QWidget):
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._poll_volumes)
 
+        # Passive stereo peak meters — started only while the page is visible
+        # (showEvent) and torn down immediately in hideEvent/shutdown so zero
+        # PipeWire streams exist while the window is closed to the tray.
+        self._peak_monitor = PeakLevelMonitor()
+        self._meter_timer = QTimer(self)
+        self._meter_timer.setInterval(40)
+        self._meter_timer.timeout.connect(self._tick_meters)
+
         self._combo_tick = 0
         # Last get_native_streams() result — reused on the ticks that skip the
         # pw-dump rescan (#182).
@@ -2241,11 +2285,13 @@ class HomePage(QWidget):
         # device", #202); here it is shown as what it is, not as a headset.
         generic = getattr(self, "_generic_device", None)
         if generic is not None:
+            self._headset_online = True
             self._status_bar.set_generic(generic.get("output", ""))
             self._headset_name_lbl.hide()
             self._master_card.set_hw_gauge("", None)
             return
         if not status:
+            self._headset_online = False
             self._status_bar.set_no_device()
             self._headset_name_lbl.hide()
             self._master_card.set_hw_gauge("", None)
@@ -2255,6 +2301,7 @@ class HomePage(QWidget):
         gamedac = status.get("gamedac", {})
 
         power = headset.get("headset_power_status", {}).get("value")
+        self._headset_online = normalize_power_value(power) is not HeadsetPower.OFF
         headset_bat = headset.get("headset_battery_charge", {})
         dac_bat = gamedac.get("charge_slot_battery_charge", {})
 
@@ -2658,14 +2705,86 @@ class HomePage(QWidget):
         super().showEvent(event)
         # Poll once straight away so the page is current the moment it appears,
         # rather than showing stale values until the first tick lands.
+        self._peak_monitor.start()
         self._poll_volumes()
         self._timer.start()
+        self._meter_timer.start()
 
     def hideEvent(self, event):
         super().hideEvent(event)
         # Nothing here is visible any more, and each tick costs a pw-dump
         # subprocess — see the timer's construction and #182.
         self._timer.stop()
+        self._meter_timer.stop()
+        self._peak_monitor.stop()
+        self._reset_all_meters()
+
+    def shutdown(self) -> None:
+        """Stop polling and close passive peak-monitor streams cleanly on exit."""
+        self._timer.stop()
+        self._meter_timer.stop()
+        self._peak_monitor.stop()
+        self._reset_all_meters()
+
+    def _meter_cards(self) -> tuple[tuple[str, AudioCard], ...]:
+        return (
+            ("mic", self._mic_card),
+            ("master", self._master_card),
+            ("game", self._game_card),
+            ("chat", self._chat_card),
+            ("media", self._media_card),
+            ("aux", self._aux_card),
+            ("output", self._ext_card),
+        )
+
+    def _reset_all_meters(self) -> None:
+        for _, card in self._meter_cards():
+            card._level_meter.reset()
+
+    @Slot()
+    def _tick_meters(self) -> None:
+        readings = self._peak_monitor.levels()
+        for key, card in self._meter_cards():
+            card.set_meter_levels(*readings.get(key, (0.0, 0.0)))
+
+    def _sync_routing_and_meter_targets(
+        self, sinks, sink_game, sink_chat, sink_media, sink_aux, sink_master, sink_ext,
+    ) -> None:
+        online = getattr(self, "_headset_online", True)
+        for ch, card in (
+            ("game", self._game_card),
+            ("chat", self._chat_card),
+            ("media", self._media_card),
+            ("aux", self._aux_card),
+        ):
+            if ch == "aux" and card.isHidden():
+                continue
+            try:
+                short, tip = describe_channel_routing(ch, sinks, headset_online=online)
+                if short:
+                    card.set_live_routing(short, tip)
+            except Exception:
+                logger.debug("live routing readout failed for %s", ch, exc_info=True)
+
+        targets: dict[str, tuple[str, int]] = {}
+        for key, sink, card in (
+            ("game", sink_game, self._game_card),
+            ("chat", sink_chat, self._chat_card),
+            ("media", sink_media, self._media_card),
+            ("aux", sink_aux, self._aux_card),
+            ("master", sink_master, self._master_card),
+            ("output", sink_ext, self._ext_card),
+        ):
+            if sink is not None and not card.isHidden():
+                mon_name = getattr(sink, "monitor_source_name", None) or f"{sink.name}.monitor"
+                mon_tok = int(getattr(sink, "monitor_source", getattr(sink, "index", 0)) or 0)
+                targets[key] = (mon_name, mon_tok)
+        if self._source_mic is not None and not self._mic_card.isHidden():
+            targets["mic"] = (
+                self._source_mic.name,
+                int(getattr(self._source_mic, "index", 0) or 0),
+            )
+        self._peak_monitor.set_targets(targets)
 
     def _sync_chatmix_bar(self, levels: dict) -> None:
         """Follow the hardware dial: it writes the mix straight to the
@@ -2835,6 +2954,9 @@ class HomePage(QWidget):
             self._refresh_unassigned(sink_inputs, sinks, sink_ext)
 
             self._poll_mic(pulse)
+            self._sync_routing_and_meter_targets(
+                sinks, sink_game, sink_chat, sink_media, sink_aux, sink_master, sink_ext,
+            )
 
         except Exception as exc:
             logger.warning("Error polling PulseAudio: %s", exc)
@@ -3126,7 +3248,7 @@ class HomePage(QWidget):
     # dragged onto that channel. This is separate from, and additive to,
     # _INTERNAL_BINARIES/_INTERNAL_MEDIA_HINTS above, which filter a
     # different code path (PulseAudio sink-inputs in "Other applications").
-    _ASM_NODE_NAME_PREFIXES = ("effect_output.", "effect_input.")
+    _ASM_NODE_NAME_PREFIXES = ("effect_output.", "effect_input.", PEAK_METER_STREAM_PREFIX)
     _ASM_LOOPBACK_PLAYBACK_NAMES = frozenset(
         f"Arctis_{ch}_sink_out" for ch in ("Game", "Chat", "Media", "Aux")
     )
@@ -3233,6 +3355,8 @@ class HomePage(QWidget):
             self._game_card.set_disconnected()
             self._chat_card.set_disconnected()
             self._media_card.set_disconnected()
+        self._peak_monitor.set_targets({})
+        self._reset_all_meters()
 
     def _set_connected(self):
         if not self._connected:

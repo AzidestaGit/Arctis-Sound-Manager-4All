@@ -784,12 +784,13 @@ class QMainApp(QBaseDesktopApp):
         tray slot.
         """
         self.logger.info("%s — restarting on the new code", reason)
-        shutdown = getattr(getattr(self, "_clips_page", None), "shutdown", None)
-        if shutdown is not None:
-            try:
-                shutdown()
-            except Exception:  # noqa: BLE001
-                self.logger.debug("clips page shutdown failed", exc_info=True)
+        for page_attr in ("_home_page", "_clips_page"):
+            shutdown = getattr(getattr(self, page_attr, None), "shutdown", None)
+            if shutdown is not None:
+                try:
+                    shutdown()
+                except Exception:  # noqa: BLE001
+                    self.logger.debug("%s shutdown failed", page_attr, exc_info=True)
         try:
             self.main_window.close()
         except Exception:  # noqa: BLE001
@@ -931,10 +932,11 @@ class QMainApp(QBaseDesktopApp):
         # _gi on the way out, and the compositor's end of the screencast was
         # cut mid-frame, which is what took plasmashell down with it on
         # every Exit.
-        shutdown = getattr(getattr(self, "_clips_page", None), "shutdown", None)
-        if shutdown is not None:
-            try:
-                shutdown()
-            except Exception:  # noqa: BLE001 — quitting must not depend on it
-                self.logger.debug("clips page shutdown failed", exc_info=True)
+        for page_attr in ("_home_page", "_clips_page"):
+            shutdown = getattr(getattr(self, page_attr, None), "shutdown", None)
+            if shutdown is not None:
+                try:
+                    shutdown()
+                except Exception:  # noqa: BLE001 — quitting must not depend on it
+                    self.logger.debug("%s shutdown failed", page_attr, exc_info=True)
         self.app.quit()

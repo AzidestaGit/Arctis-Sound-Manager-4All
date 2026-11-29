@@ -27,11 +27,12 @@ from PySide6.QtWidgets import (
 )
 
 import arctis_sound_manager.gui.theme as _theme
-from arctis_sound_manager import channel_listeners
+from arctis_sound_manager import channel_listeners, device_state
 from arctis_sound_manager.gui.qt_widgets.no_wheel_combo import NoWheelComboBox
 from arctis_sound_manager.gui.channel_outputs import (
-    add_listening_device, channel_output_options, load_channel_outputs,
-    remove_listening_device, set_channel_output, set_listening_device_surround,
+    add_listening_device, channel_output_options, describe_channel_routing,
+    load_channel_outputs, remove_listening_device, set_channel_output,
+    set_listening_device_surround,
 )
 from arctis_sound_manager.i18n import I18n
 
@@ -103,6 +104,12 @@ class ChannelOutputSelector(QWidget):
         listeners_row.addWidget(self._add_listener_btn)
         listeners_row.addStretch(1)
         outer.addLayout(listeners_row)
+
+        self._live_route_lbl = QLabel("")
+        self._live_route_lbl.setStyleSheet(
+            f"color: {_theme.c('TEXT_SECONDARY')}; font-size: 8.5pt; background: transparent;")
+        self._live_route_lbl.hide()
+        outer.addWidget(self._live_route_lbl)
         self._style_listener_button()
 
         # Devices appear and vanish without warning — earbuds go in a case, a
@@ -243,6 +250,25 @@ class ChannelOutputSelector(QWidget):
             self._listeners = listeners
             self._rebuild_listeners_ui()
         self._add_listener_btn.setEnabled(bool(self._available_listener_options()))
+        self._refresh_live_route_note()
+
+    def _refresh_live_route_note(self) -> None:
+        try:
+            short, tip = describe_channel_routing(
+                self._channel,
+                self._devices,
+                headset_online=device_state.is_headset_online(),
+            )
+        except Exception:
+            self._live_route_lbl.hide()
+            return
+        if short and (bool(self._listeners) or short != self._combo.currentText()):
+            prefix = _tr("live_route_prefix", "Active route: {route}")
+            self._live_route_lbl.setText(prefix.format(route=short))
+            self._live_route_lbl.setToolTip(tip)
+            self._live_route_lbl.show()
+        else:
+            self._live_route_lbl.hide()
 
     def _rebuild_combo(self) -> None:
         self._suppress = True
@@ -269,6 +295,7 @@ class ChannelOutputSelector(QWidget):
         device_id = self._combo.itemData(index) or ""
         self._current = device_id
         set_channel_output(self._channel, device_id or None)
+        self._refresh_live_route_note()
         self.target_changed.emit(device_id)
 
     # ── API for the Channels page card button ─────────────────────────────────
@@ -298,6 +325,8 @@ class ChannelOutputSelector(QWidget):
             f"color: {_theme.c('TEXT_SECONDARY')}; background: transparent;")
         self._listeners_label.setStyleSheet(
             f"color: {_theme.c('TEXT_SECONDARY')}; background: transparent;")
+        self._live_route_lbl.setStyleSheet(
+            f"color: {_theme.c('TEXT_SECONDARY')}; font-size: 8.5pt; background: transparent;")
         self._style_listener_button()
         self._rebuild_listeners_ui()
 

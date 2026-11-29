@@ -1361,8 +1361,11 @@ def pw_node_exists(name: str, data: list | None = None) -> bool:
 # names them asm-clip-game/chat/media/mic). They are ASM reading its own
 # channels, one stream per channel by design — not a recorder to be steered.
 CLIP_STREAM_PREFIX = "asm-clip-"
+PEAK_METER_STREAM_PREFIX = "asm-peak-"
 
-_ASM_STREAM_PREFIXES = ("effect_output.", "effect_input.", CLIP_STREAM_PREFIX)
+_ASM_STREAM_PREFIXES = (
+    "effect_output.", "effect_input.", CLIP_STREAM_PREFIX, PEAK_METER_STREAM_PREFIX,
+)
 _ASM_STREAM_NAMES = frozenset(
     f"Arctis_{ch}_sink_out" for ch in ("Game", "Chat", "Media", "Aux"))
 # Not ASM's, but plumbing all the same: SteamOS's WirePlumber wraps every ALSA

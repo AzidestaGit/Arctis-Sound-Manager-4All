@@ -145,3 +145,184 @@ def channel_output_options(sinks) -> list[tuple[str, str]]:
     default_label = (_label(headset) if headset is not None
                      else I18n.translate("ui", "headset_output"))
     return [("", default_label)] + [(s.name, _label(s)) for s in physical]
+
+
+_SPATIAL_CHANNELS = frozenset({"game", "media", "aux"})
+
+
+def describe_channel_routing(
+    channel: str,
+    sinks_or_options: list,
+    *,
+    headset_online: bool = True,
+) -> tuple[str, str]:
+    """Return ``(short_label, tooltip)`` describing where *channel* is currently routed.
+
+    Accepts either a list of ``pulsectl`` sink objects (from ``HomePage._poll_volumes``)
+    or a list of ``(device_id, label)`` pairs (from ``ChannelOutputSelector._devices``).
+    Runs completely in-memory with zero ``pw-dump`` subprocesses.
+    """
+    from arctis_sound_manager import channel_listeners, device_state, routing_rules
+    from arctis_sound_manager.settings import GeneralSettings
+
+    present_sinks: set[str] = set()
+    label_map: dict[str, str] = {}
+    default_headset_label = ""
+    detected_physical = ""
+
+    if sinks_or_options and hasattr(sinks_or_options[0], "name"):
+        for sink in sinks_or_options:
+            sname = getattr(sink, "name", "") or ""
+            if not sname:
+                continue
+            present_sinks.add(sname)
+            props = getattr(sink, "proplist", None) or {}
+            desc = (
+                getattr(sink, "description", "")
+                or props.get("node.description", "")
+                or props.get("node.nick", "")
+                or sname
+            )
+            label_map[sname] = desc
+            if not detected_physical and (
+                sname.startswith("alsa_output") or sname.startswith("bluez_output")
+            ):
+                if "SteelSeries" in sname or props.get("device.vendor.id") == "0x1038":
+                    detected_physical = sname
+        physical = (
+            device_state.get_physical_out_chat()
+            if channel == "chat"
+            else device_state.get_physical_out_game()
+        ) or detected_physical
+    else:
+        for dev_id, lbl in sinks_or_options or ():
+            if dev_id:
+                present_sinks.add(dev_id)
+                label_map[dev_id] = lbl
+            elif lbl:
+                default_headset_label = lbl
+        physical = (
+            device_state.get_physical_out_chat()
+            if channel == "chat"
+            else device_state.get_physical_out_game()
+        ) or "__headset__"
+        if default_headset_label:
+            label_map.setdefault(physical, default_headset_label)
+
+    pw_nodes = [
+        {
+            "id": i + 1,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+                "props": {
+                    "node.name": name,
+                    "media.class": "Audio/Sink",
+                    "node.description": label_map.get(name, name),
+                }
+            },
+        }
+        for i, name in enumerate(sorted(present_sinks))
+    ]
+
+    rule = routing_rules.evaluate_channel_rule(
+        channel,
+        data=pw_nodes,
+        headset_online=headset_online,
+        dac_connected=bool(physical and physical != "__headset__") or bool(default_headset_label),
+    )
+
+    dest = ""
+    reason = "headset"
+    fallback_surround = False
+
+    if rule and rule.get("destination"):
+        r_dest = str(rule["destination"])
+        if r_dest == physical or r_dest in present_sinks:
+            dest = r_dest
+            reason = "rule"
+
+    if not dest:
+        chosen = load_channel_outputs().get(channel)
+        if chosen and chosen != physical and chosen in present_sinks:
+            dest = chosen
+            reason = "override"
+
+    if not dest and not headset_online:
+        try:
+            gs = GeneralSettings.read_from_file()
+            redir_on = bool(getattr(gs, "redirect_audio_on_disconnect", False))
+            redir_mode = int(getattr(gs, "redirect_disconnect_mode", 0) or 0)
+            redir_dev = str(getattr(gs, "redirect_audio_on_disconnect_device", "") or "")
+            if redir_on and redir_mode == 1 and redir_dev and redir_dev != physical:
+                if redir_dev in present_sinks:
+                    dest = redir_dev
+                    reason = "fallback"
+                    fallback_surround = bool(getattr(gs, "redirect_disconnect_surround", False))
+        except Exception:
+            pass
+
+    if not dest:
+        dest = physical
+        reason = "headset"
+
+    dest_label = label_map.get(dest, "") or (
+        default_headset_label if dest and dest == physical else (
+            "Headset" if dest and dest == physical else dest
+        )
+    )
+    if not dest_label:
+        return "", ""
+
+    configured_listeners: list[dict] = list(channel_listeners.get_channel_listeners(channel))
+    if rule and rule.get("listeners"):
+        seen_l = {e["sink"] for e in configured_listeners}
+        for r_entry in rule["listeners"]:
+            if r_entry.get("sink") and r_entry["sink"] not in seen_l:
+                seen_l.add(r_entry["sink"])
+                configured_listeners.append(r_entry)
+
+    active_listeners: list[tuple[str, bool]] = []
+    offline_listeners: list[tuple[str, bool]] = []
+    for entry in configured_listeners:
+        l_sink = str(entry.get("sink") or "")
+        if not l_sink or l_sink == dest:
+            continue
+        l_surr = bool(entry.get("surround", False))
+        if l_sink in present_sinks:
+            active_listeners.append((l_sink, l_surr))
+        else:
+            offline_listeners.append((l_sink, l_surr))
+
+    is_spatial = channel in _SPATIAL_CHANNELS
+    mode_str = "Surround" if fallback_surround else "Stereo"
+
+    if reason == "fallback":
+        short = f"↳ {dest_label} ({mode_str})" if is_spatial else f"↳ {dest_label}"
+    else:
+        short = dest_label
+
+    if len(active_listeners) == 1:
+        l_sink, _ = active_listeners[0]
+        short = f"{short} + {label_map.get(l_sink, l_sink)}"
+    elif len(active_listeners) > 1:
+        short = f"{short} +{len(active_listeners)}"
+
+    if reason == "fallback":
+        suffix = f"fallback while headset offline · {mode_str}" if is_spatial else "fallback while headset offline"
+        tooltip_lines = [f"Primary output: {dest_label} ({suffix})"]
+    else:
+        tooltip_lines = [f"Primary output: {dest_label}"]
+
+    if active_listeners or offline_listeners:
+        parts: list[str] = []
+        for l_sink, l_surr in active_listeners:
+            l_name = label_map.get(l_sink, l_sink)
+            if is_spatial:
+                parts.append(f"{l_name} ({'Surround' if l_surr else 'Stereo'})")
+            else:
+                parts.append(l_name)
+        for l_sink, _ in offline_listeners:
+            parts.append(f"{label_map.get(l_sink, l_sink)} (offline)")
+        tooltip_lines.append(f"Listening devices: {', '.join(parts)}")
+
+    return short, "\n".join(tooltip_lines)
