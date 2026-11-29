@@ -471,6 +471,23 @@ def _sink_name(sinks, index: int) -> str | None:
 CHANNEL_OUTPUTS_FILE = (Path.home() / ".config" / "arctis_manager"
                         / "channel_output_devices.json")
 
+def _endpoint_swap_channels(present_sinks: set[str]) -> set[str]:
+    """Return all ASM channel sinks when endpoint-swap on disconnect is active."""
+    try:
+        from arctis_sound_manager.settings import GeneralSettings
+        gs = GeneralSettings.read_from_file()
+        if (
+            getattr(gs, "redirect_audio_on_disconnect", False)
+            and getattr(gs, "redirect_disconnect_mode", 0) == 1
+        ):
+            target = getattr(gs, "redirect_audio_on_disconnect_device", None) or ""
+            if target and target in present_sinks:
+                return set(_CHANNEL_SINKS.values())
+    except Exception:
+        pass
+    return set()
+
+
 def live_channel_sinks(present_sinks: set[str]) -> set[str]:
     """The channel sinks that still reach a device while the headset is off.
 
@@ -484,13 +501,15 @@ def live_channel_sinks(present_sinks: set[str]) -> set[str]:
     Read from the same file the GUI writes and checked against the sinks that
     are actually in the graph, because a channel pointed at earbuds that are
     switched off is dead again — and so is one pointed back at the headset.
+    In endpoint-swap mode (``redirect_disconnect_mode == 1``), every channel
+    stays live on the disconnect target so apps remain on Game/Chat/Media.
     """
+    live = _endpoint_swap_channels(present_sinks)
     try:
         prefs = json.loads(CHANNEL_OUTPUTS_FILE.read_text())
     except (OSError, ValueError):
-        return set()
+        return live
 
-    live = set()
     for channel, target in (prefs or {}).items():
         sink = _CHANNEL_SINKS.get(channel)
         if not sink or not target or _is_physical_arctis(target):

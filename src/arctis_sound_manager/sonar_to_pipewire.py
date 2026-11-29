@@ -656,33 +656,89 @@ def _load_channel_outputs() -> dict:
         return {}
 
 
+def _read_disconnect_routing_settings() -> tuple[bool, int, str, bool]:
+    """Return ``(enabled, mode, device, surround_on_fallback)`` from GeneralSettings."""
+    try:
+        from arctis_sound_manager.settings import GeneralSettings
+        gs = GeneralSettings.read_from_file()
+        enabled = bool(getattr(gs, "redirect_audio_on_disconnect", False))
+        mode = int(getattr(gs, "redirect_disconnect_mode", 0) or 0)
+        device = str(getattr(gs, "redirect_audio_on_disconnect_device", "") or "")
+        surround = bool(getattr(gs, "redirect_disconnect_surround", False))
+        return enabled, mode, device, surround
+    except Exception:
+        return False, 0, "", False
+
+
 def channel_destination(channel: str, data: list | None = None) -> str:
     """Which device *channel* should end up on.
 
-    The user's per-channel choice when they have made one, and the headset
-    otherwise. Selecting a device has to mean "send this channel there", not
-    "drag this channel's applications onto that sink" — the latter is what the
-    home page used to do, and the routing-override replay dragged them straight
-    back, so the choice appeared to do nothing at all.
-
-    A saved device that is not in the graph (earbuds in their case, a dock
-    unplugged) falls back to the headset rather than leaving the channel linked
-    to nothing, and is picked up again by the watchdog as soon as it returns.
+    Checks in order:
+    1. Optional ``routing_rules.j2`` custom override (when present & valid).
+    2. Explicit per-channel override in ``channel_output_devices.json``.
+    3. Endpoint-swap fallback when the headset is offline and
+       ``redirect_disconnect_mode == 1`` (keeps apps on Game/Chat/Media).
+    4. The attached headset physical output.
     """
+    from arctis_sound_manager import routing_rules
     from arctis_sound_manager.pw_utils import pw_node_exists
 
     physical = (_get_physical_out_chat() if channel == "chat"
                 else _get_physical_out_game())
 
-    chosen = _load_channel_outputs().get(channel)
-    if not chosen or chosen == physical:
-        return physical
-    if pw_node_exists(chosen, data):
-        return chosen
+    rule = routing_rules.evaluate_channel_rule(channel, data)
+    if rule and rule.get("destination"):
+        rule_dest = rule["destination"]
+        if rule_dest == physical or pw_node_exists(rule_dest, data):
+            return rule_dest
 
-    _log.info("channel '%s': saved output '%s' is not present — using %s",
-              channel, chosen, physical or "(no device)")
+    chosen = _load_channel_outputs().get(channel)
+    if chosen and chosen != physical:
+        if pw_node_exists(chosen, data):
+            return chosen
+        _log.info("channel '%s': saved output '%s' is not present — using %s",
+                  channel, chosen, physical or "(no device)")
+
+    if not device_state.is_headset_online():
+        redir_on, redir_mode, redir_dev, _ = _read_disconnect_routing_settings()
+        if redir_on and redir_mode == 1 and redir_dev and redir_dev != physical:
+            if pw_node_exists(redir_dev, data):
+                return redir_dev
+
     return physical
+
+
+def _channel_listeners_split(
+    channel: str, primary_dest: str, data: list | None = None,
+) -> tuple[list[str], list[str]]:
+    """Return ``(stereo_sinks, surround_sinks)`` for *channel* listeners present in graph."""
+    from arctis_sound_manager import channel_listeners, routing_rules
+    from arctis_sound_manager.pw_utils import pw_node_exists
+
+    entries = list(channel_listeners.get_channel_listeners(channel))
+    rule = routing_rules.evaluate_channel_rule(channel, data)
+    if rule and rule.get("listeners"):
+        seen = {e["sink"] for e in entries}
+        for r_entry in rule["listeners"]:
+            if r_entry["sink"] not in seen:
+                seen.add(r_entry["sink"])
+                entries.append(r_entry)
+
+    stereo: list[str] = []
+    surround: list[str] = []
+    seen_out: set[str] = set()
+    for entry in entries:
+        sink = entry.get("sink") or ""
+        if not sink or sink == primary_dest or sink in seen_out:
+            continue
+        if not pw_node_exists(sink, data):
+            continue
+        seen_out.add(sink)
+        if entry.get("surround", False):
+            surround.append(sink)
+        else:
+            stereo.append(sink)
+    return stereo, surround
 
 
 def _get_physical_in() -> str:
@@ -4171,85 +4227,54 @@ def _auto_spatial_engaged(channel: str, surround_source: bool) -> bool:
     return False
 
 
+def _channel_spatial_plan(
+    channel: str, data: list | None = None,
+) -> tuple[str, str, bool]:
+    """Compute ``(destination, primary_eq_target, primary_uses_hesuvi)`` for *channel*.
+
+    Shared by :func:`ensure_spatial_eq_links` and :func:`ensure_physical_output_links`
+    so both passes agree on whether HeSuVi or the stereo downmix owns the primary
+    destination — preventing double-summing when the headset switches off onto
+    stereo speakers or when extra stereo/surround listening devices are attached.
+    """
+    from arctis_sound_manager import routing_rules
+    from arctis_sound_manager.pw_utils import pw_node_exists, sink_has_multichannel_stream
+
+    enabled = _spatial_enabled(channel)
+    if enabled and _spatial_mode(channel) == "speakers":
+        # Speakers mode: no HRTF. The downmix folds the 7.1 to stereo
+        # (with the speaker levels), a multichannel output gets it as is.
+        enabled = False
+    if enabled and _spatial_auto(channel):
+        enabled = _auto_spatial_engaged(
+            channel,
+            sink_has_multichannel_stream(f"Arctis_{channel.capitalize()}", data),
+        )
+    else:
+        _auto_spatial_state.pop(channel, None)
+
+    destination = channel_destination(channel, data)
+    physical = _get_physical_out_game()
+    rule = routing_rules.evaluate_channel_rule(channel, data)
+    if rule and rule.get("surround") is not None:
+        enabled = bool(rule["surround"])
+    elif enabled and destination and physical and destination != physical:
+        _, _, _, surround_on_fallback = _read_disconnect_routing_settings()
+        if not surround_on_fallback:
+            enabled = False
+
+    target, uses_hesuvi = _spatial_eq_target(channel, enabled, destination, data)
+    return destination, target, uses_hesuvi
+
+
 def ensure_spatial_eq_links(
     channels: tuple[str, ...] | None = None,
     data: list | None = None,
     skip_targets: set[str] | None = None,
 ) -> dict[str, bool]:
-    """Move each EQ's live output link to match its Spatial Audio toggle.
+    """Move each EQ's live output link to match its Spatial Audio toggle and listeners."""
+    from arctis_sound_manager.pw_utils import ensure_loopback_link, pw_node_exists
 
-    ``effect_output.sonar-<channel>-eq`` (game/media only) runs with
-    ``node.autoconnect=false`` — exactly the same "ASM owns this link"
-    pattern ``pw_utils.ensure_loopback_link`` already uses for the
-    loopback→EQ links (issue #100). WirePlumber therefore never links or
-    moves this node; toggling Spatial Audio is nothing more than moving that
-    one link between the HeSuVi virtual-surround sink (ON) and the physical
-    output (OFF) — a plain ``pw-link`` operation, with **no** filter-chain
-    restart. This is what sidesteps the SIGTERM-during-DSP race that SEGVs
-    filter-chain on PipeWire 1.6.7 (#100/#88): the service itself is never
-    touched by a Spatial Audio toggle once its EQ node is up.
-
-    The EQ node stays 8ch and its playback.props always carries the HeSuVi
-    node name as a static (but inert, since autoconnect is off) hint — see
-    :func:`generate_sonar_eq_conf`'s docstring — so calling this after any
-    conf regeneration, restart, or plain watchdog tick is always safe and
-    idempotent: it either confirms the existing link is already correct or
-    moves it, and never restarts anything itself.
-
-    Feasibility note (Phase 3 hardware validation, issue #100/#88): the OFF
-    path links an **8ch** EQ output to the **2ch** physical output. This is
-    done with ``ensure_loopback_link``, which creates explicit *channel-matched
-    pw-link* connections (FL→FL, FR→FR) — it does NOT route through an
-    adapter that channel-mixes 8→2. That distinction is what keeps OFF-mode
-    stereo bit-clean and avoids any regression versus the old 2ch-EQ OFF path:
-    PipeWire's 2→8 upmix (which fills the EQ's 8 channels from the 2ch
-    loopback) never alters the passthrough front channels — FL/FR always carry
-    the original L/R at unity — and any synthesised centre/surround content it
-    adds to FC/LFE/RL/RR/SL/SR is simply *dropped* here (those source channels
-    have no matching port on the 2ch target), rather than folded back in by a
-    downmix matrix. So the round-trip in OFF is loopback-2ch → EQ-FL/FR →
-    physical-FL/FR, i.e. clean stereo. (An adapter 8→2 downmix of the
-    psd-upmixed signal WOULD colour the sound — center/surround re-summed —
-    which is exactly why we link channel-matched, not through a downmixer.)
-
-    Auto mode (``_spatial_auto``) requires the source to persist for
-    :data:`_AUTO_SPATIAL_ENGAGE_S` before it turns on — see
-    :func:`_auto_spatial_engaged`. Stereo releases immediately; manual mode
-    is unchanged.
-
-    Parameters
-    ----------
-    channels:
-        Which EQ channels to (re)link. Only channels in
-        :func:`spatial_channels` are meaningful (``"game"``/``"media"``,
-        plus ``"aux"`` when enabled) — anything else is silently ignored.
-    data:
-        Optional pre-fetched ``pw-dump`` payload, so a caller that already
-        fetched one this tick (e.g. the daemon's loopback watchdog) does not
-        pay for a second ``pw-dump`` subprocess.
-    skip_targets:
-        Node names to leave alone rather than link into (#180): when Spatial
-        is off a channel targets the physical output directly, and during a
-        voluntary idle cutdown (:func:`~arctis_sound_manager.pw_utils.
-        unlink_last_hop_into`) re-linking it here would immediately undo that
-        cut. A channel whose resolved target is in this set is simply
-        excluded from the result — not reported as failed — the same way an
-        unknown target already is, so the watchdog's fail-tick counter never
-        escalates over a link ASM removed on purpose.
-
-    Returns
-    -------
-    dict[str, bool]
-        ``{channel: linked}``. ``False`` most commonly means the EQ node or
-        its target is not yet up (filter-chain starting/restarting, or no
-        device attached) — treat as "retry later", not an error.
-    """
-    from arctis_sound_manager.pw_utils import (ensure_loopback_link, pw_node_exists,
-                                               sink_has_multichannel_stream)
-
-    # None means "whatever carries a spatial chain right now", which is what
-    # every caller wanted — spelling it as a default argument would freeze the
-    # answer at import time, before the user has switched Aux on.
     if channels is None:
         channels = spatial_channels()
 
@@ -4257,60 +4282,48 @@ def ensure_spatial_eq_links(
     for channel in channels:
         if channel not in spatial_channels():
             continue
-        enabled = _spatial_enabled(channel)
-        if enabled and _spatial_mode(channel) == "speakers":
-            # Speakers mode: no HRTF. The downmix folds the 7.1 to stereo
-            # (with the speaker levels), a multichannel output gets it as is.
-            enabled = False
-        if enabled and _spatial_auto(channel):
-            # Virtual surround for 5.1/7.1 sources only: stereo (music, a game
-            # already rendering for headphones) plays as it is. The source is
-            # re-evaluated every watchdog tick, but it must persist for
-            # _AUTO_SPATIAL_ENGAGE_S before spatial turns on, so a challenge
-            # page's short 8-channel probe cannot flip the channel.
-            enabled = _auto_spatial_engaged(
-                channel,
-                sink_has_multichannel_stream(
-                    f"Arctis_{channel.capitalize()}", data),
-            )
-        else:
-            # Manual or disabled: no automatic source decision is in flight.
-            _auto_spatial_state.pop(channel, None)
-        # Each channel links to its OWN HeSuVi chain (issue #169): Game keeps the
-        # historical un-suffixed node, Media routes to effect_input.…-hesuvi-media,
-        # so their independent Immersion/Distance never bleed into each other.
-        # _hesuvi_input_node() already derives this from the channel name, and
-        # spelling it as a two-way choice sent Aux into Media's chain — which
-        # is exactly the bleed between channels #169 set out to stop.
+        destination, target, uses_hesuvi = _channel_spatial_plan(channel, data)
         surround_node = _hesuvi_input_node(channel)
-        destination = channel_destination(channel, data)
-        target, enabled = _spatial_eq_target(channel, enabled, destination, data)
-        if enabled and not pw_node_exists(surround_node, data):
-            # HeSuVi is not in the graph. If its HRIR WAV is missing the
-            # convolver can never load and the node will never appear —
-            # targeting it here would be permanent silence, so fall back to
-            # the physical output so the user still hears their game/media
-            # (issue #100). If the WAV *is* present this is only a transient
-            # (filter-chain restarting): keep targeting HeSuVi and let the
-            # next watchdog tick relink, rather than flap onto physical.
+        if uses_hesuvi and not pw_node_exists(surround_node, data):
             if not _HRIR_DEST.exists():
-                phys = channel_destination(channel, data)
-                if phys:
+                if destination:
                     _log.warning(
                         "Spatial ON but HeSuVi is not loaded and no HRIR is present; "
                         "routing %s to the physical output (pick an HRIR profile to "
                         "enable surround) — issue #100",
                         channel,
                     )
-                    target = phys
+                    target = destination
+                    uses_hesuvi = False
         if not target:
-            # No device attached yet — nothing to link to.
             results[channel] = False
             continue
         if skip_targets and target in skip_targets:
             continue
+
+        stereo_listeners, surround_listeners = _channel_listeners_split(
+            channel, destination, data,
+        )
+        extra_eq_targets: list[str] = []
+        if stereo_listeners:
+            downmix_in = _downmix_input_node(channel)
+            if target != downmix_in:
+                if pw_node_exists(downmix_in, data):
+                    extra_eq_targets.append(downmix_in)
+                else:
+                    extra_eq_targets.extend(stereo_listeners)
+        if surround_listeners and not uses_hesuvi:
+            hesuvi_in = _hesuvi_input_node(channel)
+            if pw_node_exists(hesuvi_in, data):
+                extra_eq_targets.append(hesuvi_in)
+
         playback_name = f"effect_output.sonar-{channel}-eq"
-        results[channel] = ensure_loopback_link(playback_name, target, data=data)
+        if extra_eq_targets:
+            results[channel] = ensure_loopback_link(
+                playback_name, target, data=data, extra_targets=extra_eq_targets,
+            )
+        else:
+            results[channel] = ensure_loopback_link(playback_name, target, data=data)
     return results
 
 
@@ -4547,7 +4560,9 @@ def ensure_physical_output_links(
     """
     import time
 
-    from arctis_sound_manager.pw_utils import ensure_loopback_link, pw_node_exists
+    from arctis_sound_manager.pw_utils import (
+        ensure_loopback_link, ensure_multi_output_links, pw_node_exists,
+    )
 
     global _output_absent_since
 
@@ -4556,30 +4571,49 @@ def ensure_physical_output_links(
 
     chat_target = channel_destination("chat", data)
     if chat_target and chat_target not in skip_targets:
-        results["chat"] = ensure_loopback_link(_CHAT_OUTPUT_NAME, chat_target, data=data)
+        chat_stereo, chat_surround = _channel_listeners_split("chat", chat_target, data)
+        chat_extra = [s for s in (*chat_stereo, *chat_surround) if s not in skip_targets]
+        if chat_extra:
+            results["chat"] = ensure_loopback_link(
+                _CHAT_OUTPUT_NAME, chat_target, data=data, extra_targets=chat_extra,
+            )
+        else:
+            results["chat"] = ensure_loopback_link(_CHAT_OUTPUT_NAME, chat_target, data=data)
 
-    # Each channel's HeSuVi stage reaches that channel's OWN device: #169 gave
-    # Media its own chain, and channel_destination decides where that chain
-    # comes out. Sharing one destination is what made Media's device menu inert
-    # and dragged it along with Game.
-    # Derived, not listed: Aux was missing from the pair above, so picking a
-    # device for it changed the saved setting and relinked nothing — the exact
-    # inertness described for Media two comments up (#209).
     for _ch, _hes_node in ((c, _hesuvi_output_node(c)) for c in spatial_channels()):
-        _dest = channel_destination(_ch, data)
+        _dest, _, _uses_hesuvi = _channel_spatial_plan(_ch, data)
         if not _dest or _dest in skip_targets:
             continue
-        # "hesuvi" stays the game key so existing callers keep working; media
-        # is additive. ensure_loopback_link already reports False when the node
-        # is absent (media's stage only exists once it has been generated), so
-        # no separate existence check is needed here.
         _key = "hesuvi" if _ch == "game" else "hesuvi_media"
-        results[_key] = ensure_loopback_link(_hes_node, _dest, data=data)
-        # The stereo downmix lives in the same conf and reaches the same
-        # device. Not reported: idle unless Spatial is off on a stereo device,
-        # and absent until the conf has been regenerated with it.
-        if pw_node_exists(_downmix_output_node(_ch), data):
-            ensure_loopback_link(_downmix_output_node(_ch), _dest, data=data)
+        stereo_listeners, surround_listeners = _channel_listeners_split(_ch, _dest, data)
+        stereo_listeners = [s for s in stereo_listeners if s not in skip_targets]
+        surround_listeners = [s for s in surround_listeners if s not in skip_targets]
+
+        hes_targets = ([_dest] if _uses_hesuvi else []) + surround_listeners
+        if hes_targets:
+            if len(hes_targets) == 1:
+                hes_ok = ensure_loopback_link(_hes_node, hes_targets[0], data=data)
+            else:
+                hes_ok = ensure_loopback_link(
+                    _hes_node, hes_targets[0], data=data, extra_targets=hes_targets[1:],
+                )
+            if _uses_hesuvi:
+                results[_key] = hes_ok
+        elif pw_node_exists(_hes_node, data):
+            ensure_multi_output_links(_hes_node, (), data=data)
+
+        downmix_node = _downmix_output_node(_ch)
+        if pw_node_exists(downmix_node, data):
+            dm_targets = ([_dest] if not _uses_hesuvi else []) + stereo_listeners
+            if len(dm_targets) == 1:
+                ensure_loopback_link(downmix_node, dm_targets[0], data=data)
+            elif dm_targets:
+                ensure_loopback_link(
+                    downmix_node, dm_targets[0], data=data, extra_targets=dm_targets[1:],
+                )
+            else:
+                ensure_multi_output_links(downmix_node, (), data=data)
+
         if pw_node_exists(_levels_output_node(_ch), data):
             ensure_loopback_link(_levels_output_node(_ch), _dest, data=data)
 

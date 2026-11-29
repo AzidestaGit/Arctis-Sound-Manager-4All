@@ -23,13 +23,15 @@ import logging
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QSizePolicy, QWidget,
+    QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 import arctis_sound_manager.gui.theme as _theme
+from arctis_sound_manager import channel_listeners
 from arctis_sound_manager.gui.qt_widgets.no_wheel_combo import NoWheelComboBox
 from arctis_sound_manager.gui.channel_outputs import (
-    channel_output_options, load_channel_outputs, set_channel_output,
+    add_listening_device, channel_output_options, load_channel_outputs,
+    remove_listening_device, set_channel_output, set_listening_device_surround,
 )
 from arctis_sound_manager.i18n import I18n
 
@@ -45,27 +47,26 @@ def _tr(key: str, fallback: str) -> str:
 
 
 class ChannelOutputSelector(QWidget):
-    """A plain "send this channel's audio to…" combo, bound to one channel."""
+    """Output device picker plus optional per-channel listening devices."""
 
     target_changed = Signal(str)
+    listeners_changed = Signal()
 
     def __init__(self, channel: str, parent=None):
         super().__init__(parent)
         self._channel = channel
         self._devices: list[tuple[str, str]] = []
         self._current = ""
+        self._listeners: list[dict] = []
         self._suppress = False
 
-        # Fixed, not Preferred (the QWidget default): whichever channel tab
-        # has no trailing addStretch below to soak up leftover vertical
-        # space hands it to the first item in its layout instead — this row
-        # — stretching the combo across it and vertically centering it,
-        # while a tab whose settings card does have that stretch leaves this
-        # row at its natural height. Fixed makes every tab's row the same
-        # height regardless of what the rest of that tab happens to do.
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
-        row = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+
+        row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
 
@@ -80,6 +81,29 @@ class ChannelOutputSelector(QWidget):
         self._combo.activated.connect(self._on_picked)
         row.addWidget(self._combo)
         row.addStretch(1)
+        outer.addLayout(row)
+
+        listeners_row = QHBoxLayout()
+        listeners_row.setContentsMargins(0, 0, 0, 0)
+        listeners_row.setSpacing(6)
+
+        self._listeners_label = QLabel(_tr("listening_devices", "Listening devices:"))
+        self._listeners_label.setStyleSheet(
+            f"color: {_theme.c('TEXT_SECONDARY')}; background: transparent;")
+        listeners_row.addWidget(self._listeners_label)
+
+        self._listeners_box = QHBoxLayout()
+        self._listeners_box.setContentsMargins(0, 0, 0, 0)
+        self._listeners_box.setSpacing(6)
+        listeners_row.addLayout(self._listeners_box)
+
+        self._add_listener_btn = QPushButton(_tr("add_listening_device", "+ Add listening device"))
+        self._add_listener_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._add_listener_btn.clicked.connect(self._on_add_listener_clicked)
+        listeners_row.addWidget(self._add_listener_btn)
+        listeners_row.addStretch(1)
+        outer.addLayout(listeners_row)
+        self._style_listener_button()
 
         # Devices appear and vanish without warning — earbuds go in a case, a
         # dock is unplugged — so the list is re-read on a timer rather than
@@ -90,6 +114,105 @@ class ChannelOutputSelector(QWidget):
         self._timer.start()
 
         self.refresh()
+
+    def _style_listener_button(self) -> None:
+        self._add_listener_btn.setStyleSheet(
+            f"QPushButton {{ background-color: {_theme.c('BG_BUTTON')}; "
+            f"color: {_theme.c('TEXT_PRIMARY')}; border: 1px solid {_theme.c('BORDER')}; "
+            f"border-radius: 6px; padding: 3px 10px; font-size: 9pt; }}"
+            f"QPushButton:hover {{ border-color: {_theme.c('ACCENT')}; }}"
+        )
+
+    def _device_label(self, sink_id: str) -> str:
+        for dev_id, label in self._devices:
+            if dev_id == sink_id:
+                return label
+        return sink_id
+
+    def _rebuild_listeners_ui(self) -> None:
+        while self._listeners_box.count():
+            item = self._listeners_box.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+        stereo_lbl = _tr("listener_stereo", "Stereo")
+        surround_lbl = _tr("listener_surround", "Surround")
+        supports_surround = self._channel != "chat"
+
+        for entry in self._listeners:
+            sink = entry["sink"]
+            surround = bool(entry.get("surround", False))
+            chip = QWidget()
+            chip_l = QHBoxLayout(chip)
+            chip_l.setContentsMargins(6, 2, 6, 2)
+            chip_l.setSpacing(4)
+            chip.setStyleSheet(
+                f"QWidget {{ background-color: {_theme.c('BG_CARD')}; "
+                f"border: 1px solid {_theme.c('BORDER')}; border-radius: 6px; }}"
+            )
+            lbl = QLabel(self._device_label(sink))
+            lbl.setStyleSheet(
+                f"border: none; color: {_theme.c('TEXT_PRIMARY')}; font-size: 9pt;"
+            )
+            chip_l.addWidget(lbl)
+
+            if supports_surround:
+                mode_btn = QPushButton(surround_lbl if surround else stereo_lbl)
+                mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                mode_btn.setToolTip("Stereo is recommended for speakers; Surround enables HeSuVi.")
+                mode_btn.setStyleSheet(
+                    f"QPushButton {{ border: none; border-radius: 4px; padding: 1px 6px; "
+                    f"font-size: 8.5pt; background-color: {_theme.c('ACCENT') if surround else _theme.c('BG_BUTTON')}; "
+                    f"color: {_theme.c('TEXT_PRIMARY')}; }}"
+                )
+                mode_btn.clicked.connect(
+                    lambda _=False, s=sink, nxt=(not surround): self._on_toggle_listener_surround(s, nxt)
+                )
+                chip_l.addWidget(mode_btn)
+
+            rm_btn = QPushButton("×")
+            rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            rm_btn.setFixedWidth(18)
+            rm_btn.setStyleSheet(
+                f"QPushButton {{ border: none; color: {_theme.c('TEXT_SECONDARY')}; font-weight: bold; }}"
+                f"QPushButton:hover {{ color: {_theme.c('TEXT_PRIMARY')}; }}"
+            )
+            rm_btn.clicked.connect(lambda _=False, s=sink: self._on_remove_listener(s))
+            chip_l.addWidget(rm_btn)
+            self._listeners_box.addWidget(chip)
+
+    def _available_listener_options(self) -> list[tuple[str, str]]:
+        active = {e["sink"] for e in self._listeners}
+        return [
+            (dev_id, label)
+            for dev_id, label in self._devices
+            if dev_id and dev_id != self._current and dev_id not in active
+        ]
+
+    def _on_add_listener_clicked(self) -> None:
+        choices = self._available_listener_options()
+        if not choices:
+            return
+        menu = QMenu(self)
+        for dev_id, label in choices:
+            act = menu.addAction(label)
+            act.triggered.connect(lambda _=False, s=dev_id: self._on_add_listener(s))
+        menu.exec(self._add_listener_btn.mapToGlobal(self._add_listener_btn.rect().bottomLeft()))
+
+    def _on_add_listener(self, sink: str) -> None:
+        if add_listening_device(self._channel, sink, surround=False):
+            self.refresh()
+            self.listeners_changed.emit()
+
+    def _on_remove_listener(self, sink: str) -> None:
+        if remove_listening_device(self._channel, sink):
+            self.refresh()
+            self.listeners_changed.emit()
+
+    def _on_toggle_listener_surround(self, sink: str, surround: bool) -> None:
+        if set_listening_device_surround(self._channel, sink, surround):
+            self.refresh()
+            self.listeners_changed.emit()
 
     def _available(self) -> list[tuple[str, str]]:
         try:
@@ -105,7 +228,8 @@ class ChannelOutputSelector(QWidget):
 
     def refresh(self) -> None:
         devices = self._available()
-        if devices != self._devices:
+        devices_changed = devices != self._devices
+        if devices_changed:
             self._devices = devices
             self._rebuild_combo()
 
@@ -113,6 +237,12 @@ class ChannelOutputSelector(QWidget):
         if current != self._current:
             self._current = current
             self._select(current)
+
+        listeners = channel_listeners.get_channel_listeners(self._channel)
+        if listeners != self._listeners or devices_changed:
+            self._listeners = listeners
+            self._rebuild_listeners_ui()
+        self._add_listener_btn.setEnabled(bool(self._available_listener_options()))
 
     def _rebuild_combo(self) -> None:
         self._suppress = True
@@ -166,6 +296,10 @@ class ChannelOutputSelector(QWidget):
     def apply_theme(self, t=None) -> None:
         self._label.setStyleSheet(
             f"color: {_theme.c('TEXT_SECONDARY')}; background: transparent;")
+        self._listeners_label.setStyleSheet(
+            f"color: {_theme.c('TEXT_SECONDARY')}; background: transparent;")
+        self._style_listener_button()
+        self._rebuild_listeners_ui()
 
     def shutdown(self) -> None:
         self._timer.stop()

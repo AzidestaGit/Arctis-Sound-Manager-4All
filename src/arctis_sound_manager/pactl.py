@@ -303,7 +303,7 @@ class PulseAudioManager:
         # is how every other consumer of this file matches them.
         return pinned in current_name
 
-    def redirect_audio(self, output_sink_node_name: str) -> None:
+    def redirect_audio(self, output_sink_node_name: str, *, move_streams: bool = True) -> None:
         self.logger.info(f'Redirecting audio to {output_sink_node_name}...')
 
         sinks: list[TypedPulseSinkInfo] = []
@@ -357,36 +357,39 @@ class PulseAudioManager:
                     self.logger.debug(f'pw-metadata {key} failed: {e!r}')
 
         # Migrate every stream currently parked on an ASM-owned sink to the
-        # new target. Without this, apps that opened a stream while the headset
-        # was alive stay glued to a dead loopback (issue #50).
-        try:
-            overrides = self._routing_overrides()
-            sink_by_index = {s.index: s for s in sinks}
-            for si in self.pulse.sink_input_list():
-                current = sink_by_index.get(si.sink)
-                if current is None or current.index == sink.index:
-                    continue
-                current_name = current.proplist.get('node.name', '') or current.name or ''
-                if self._stream_is_where_the_user_put_it(si, current_name, overrides):
-                    # The user pinned this app to the sink it is already on, and
-                    # that sink is alive (it is in the enumeration above). Moving
-                    # it would undo an explicit choice — and the media router
-                    # would then read our own move as a manual one and persist
-                    # the wrong sink as the app's override. The migration below
-                    # exists to rescue streams stuck on a *dead* loopback
-                    # (issue #50), which is not this case.
-                    continue
-                if any(frag in current_name for frag in self._ASM_SINK_FRAGMENTS):
-                    try:
-                        self.pulse.sink_input_move(si.index, sink.index)
-                    except Exception as e:
-                        app = si.proplist.get('application.name', '?')
-                        self.logger.warning(
-                            f'Failed to move stream {si.index} ({app}) '
-                            f'from {current_name} to {output_sink_node_name}: {e!r}'
-                        )
-        except Exception as e:
-            self.logger.warning(f'Could not enumerate streams for migration: {e!r}')
+        # new target when move_streams=True. Without this, apps that opened a
+        # stream while the headset was alive stay glued to a dead loopback
+        # (issue #50). In endpoint-swap mode (move_streams=False), channels stay
+        # alive and feed the fallback device directly, so apps stay on them.
+        if move_streams:
+            try:
+                overrides = self._routing_overrides()
+                sink_by_index = {s.index: s for s in sinks}
+                for si in self.pulse.sink_input_list():
+                    current = sink_by_index.get(si.sink)
+                    if current is None or current.index == sink.index:
+                        continue
+                    current_name = current.proplist.get('node.name', '') or current.name or ''
+                    if self._stream_is_where_the_user_put_it(si, current_name, overrides):
+                        # The user pinned this app to the sink it is already on, and
+                        # that sink is alive (it is in the enumeration above). Moving
+                        # it would undo an explicit choice — and the media router
+                        # would then read our own move as a manual one and persist
+                        # the wrong sink as the app's override. The migration below
+                        # exists to rescue streams stuck on a *dead* loopback
+                        # (issue #50), which is not this case.
+                        continue
+                    if any(frag in current_name for frag in self._ASM_SINK_FRAGMENTS):
+                        try:
+                            self.pulse.sink_input_move(si.index, sink.index)
+                        except Exception as e:
+                            app = si.proplist.get('application.name', '?')
+                            self.logger.warning(
+                                f'Failed to move stream {si.index} ({app}) '
+                                f'from {current_name} to {output_sink_node_name}: {e!r}'
+                            )
+            except Exception as e:
+                self.logger.warning(f'Could not enumerate streams for migration: {e!r}')
     
     def get_default_device(self) -> TypedPulseSinkInfo|None:
         try:

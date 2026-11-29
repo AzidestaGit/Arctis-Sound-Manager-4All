@@ -4065,7 +4065,9 @@ class CoreEngine:
     
     def on_device_status_changed(self, key: str, value: int):
         if self.device_config and self.device_config.online_status and key == self.device_config.online_status.status_variable:
-            if self.is_device_online():
+            online = self.is_device_online()
+            device_state.set_headset_online(online)
+            if online:
                 self._cancel_offline_redirect()
                 self.redirect_to_media_sink()
                 # The headset just came up on its firmware defaults — give it
@@ -4168,8 +4170,19 @@ class CoreEngine:
         is not there. That is why redirect_audio_on_disconnect exists to hand
         the default back when it goes away.
         """
+        device_state.set_headset_online(self.is_device_online())
         if not self.general_settings.redirect_audio_on_connect or not self.is_device_online():
             return
+
+        if getattr(self.general_settings, 'redirect_disconnect_mode', 0) == 1:
+            try:
+                from arctis_sound_manager.sonar_to_pipewire import (
+                    ensure_physical_output_links, ensure_spatial_eq_links,
+                )
+                ensure_spatial_eq_links()
+                ensure_physical_output_links()
+            except Exception as exc:
+                self.logger.debug("redirect_to_media_sink: channel relink failed: %r", exc)
 
         channel_index = getattr(self.general_settings, 'redirect_audio_on_connect_channel', 0) or 0
         try:
@@ -4225,7 +4238,24 @@ class CoreEngine:
         if timer is not None:
             timer.cancel()
 
+    def _apply_disconnect_redirect(self, redirect_device: str) -> None:
+        endpoint_mode = getattr(self.general_settings, 'redirect_disconnect_mode', 0) == 1
+        if endpoint_mode:
+            try:
+                from arctis_sound_manager.sonar_to_pipewire import (
+                    ensure_physical_output_links, ensure_spatial_eq_links,
+                )
+                ensure_spatial_eq_links()
+                ensure_physical_output_links()
+            except Exception as exc:
+                self.logger.debug("endpoint-swap on disconnect failed: %r", exc)
+            self.pa_audio_manager.redirect_audio(redirect_device, move_streams=False)
+        else:
+            self.pa_audio_manager.redirect_audio(redirect_device)
+        self._disconnect_redirected_to = redirect_device
+
     def redirect_audio_on_disconnect(self):
+        device_state.set_headset_online(False)
         if not self.general_settings.redirect_audio_on_disconnect:
             return
         redirect_device = self.general_settings.redirect_audio_on_disconnect_device
@@ -4253,8 +4283,7 @@ class CoreEngine:
 
         current_default_device = self.pa_audio_manager.get_default_device()
         if current_default_device is None:
-            self.pa_audio_manager.redirect_audio(redirect_device)
-            self._disconnect_redirected_to = redirect_device
+            self._apply_disconnect_redirect(redirect_device)
             return
 
         current_name = current_default_device.name or ''
@@ -4265,8 +4294,7 @@ class CoreEngine:
         is_arctis_owned = current_name in self._ARCTIS_OWNED_SINK_NAMES
 
         if is_steelseries_alsa or is_arctis_owned:
-            self.pa_audio_manager.redirect_audio(redirect_device)
-            self._disconnect_redirected_to = redirect_device
+            self._apply_disconnect_redirect(redirect_device)
 
     def follow_disconnect_target(self) -> None:
         """The disconnect device was changed, or the redirect switched on,
@@ -4293,8 +4321,7 @@ class CoreEngine:
             if target and target != previous:
                 self.logger.info("Disconnect device changed while the headset is away — "
                                  "moving the sound to %s", target)
-                self.pa_audio_manager.redirect_audio(target)
-                self._disconnect_redirected_to = target
+                self._apply_disconnect_redirect(target)
             return
         self.redirect_audio_on_disconnect()
 

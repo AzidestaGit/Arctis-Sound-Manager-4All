@@ -1,0 +1,347 @@
+# Copyright (C) 2026 loteran
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Tests for Arctis-Sound-Manager-4All endpoint-swap, multi-listener, meter-path,
+and Jinja2 routing features."""
+from __future__ import annotations
+
+import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from arctis_sound_manager import channel_listeners as cl
+from arctis_sound_manager import device_state, routing_rules
+from arctis_sound_manager import pw_utils
+from arctis_sound_manager import sonar_to_pipewire as s2p
+from arctis_sound_manager.scripts import video_router
+from arctis_sound_manager.settings import GeneralSettings
+
+
+def _pw_node(nid: int, name: str, mclass: str = "Audio/Sink", desc: str = "") -> dict:
+    return {
+        "id": nid,
+        "type": "PipeWire:Interface:Node",
+        "info": {"props": {"node.name": name, "media.class": mclass, "node.description": desc or name}},
+    }
+
+
+def _pw_port(pid: int, nid: int, direction: str, name: str, channel: str) -> dict:
+    return {
+        "id": pid,
+        "type": "PipeWire:Interface:Port",
+        "info": {
+            "props": {
+                "node.id": nid,
+                "port.direction": direction,
+                "port.name": name,
+                "audio.channel": channel,
+            }
+        },
+    }
+
+
+def _pw_link(lid: int, out_node: int, out_port: int, in_node: int, in_port: int) -> dict:
+    return {
+        "id": lid,
+        "type": "PipeWire:Interface:Link",
+        "info": {
+            "props": {
+                "link.output.node": out_node,
+                "link.output.port": out_port,
+                "link.input.node": in_node,
+                "link.input.port": in_port,
+            }
+        },
+    }
+
+
+def _ok_proc():
+    return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+
+# ── 1 & 2. pw_utils.ensure_loopback_link: extra_targets & meters ─────────────
+
+
+def test_ensure_loopback_link_supports_extra_targets_and_deletes_unknown_stray(monkeypatch):
+    data = [
+        _pw_node(1, "src_node"),
+        _pw_port(10, 1, "out", "output_FL", "FL"),
+        _pw_port(11, 1, "out", "output_FR", "FR"),
+        _pw_node(2, "primary_sink"),
+        _pw_port(20, 2, "in", "playback_FL", "FL"),
+        _pw_port(21, 2, "in", "playback_FR", "FR"),
+        _pw_node(3, "listener_sink"),
+        _pw_port(30, 3, "in", "playback_FL", "FL"),
+        _pw_port(31, 3, "in", "playback_FR", "FR"),
+        _pw_node(4, "stray_sink"),
+        _pw_port(40, 4, "in", "playback_FL", "FL"),
+        _pw_link(100, 1, 10, 4, 40),  # unknown stray link
+    ]
+    calls = []
+
+    def fake_pw_link(out_port, in_port, delete=False):
+        calls.append((out_port, in_port, delete))
+        return _ok_proc()
+
+    monkeypatch.setattr(pw_utils, "_pw_link", fake_pw_link)
+
+    assert pw_utils.ensure_loopback_link("src_node", "primary_sink", data=data, extra_targets=("listener_sink",))
+    assert (10, 40, True) in calls
+    assert (10, 20, False) in calls
+    assert (11, 21, False) in calls
+    assert (10, 30, False) in calls
+    assert (11, 31, False) in calls
+
+
+def test_ensure_loopback_link_preserves_meters_and_skips_duplicate_direct_link(monkeypatch):
+    data = [
+        _pw_node(1, "src_node"),
+        _pw_port(10, 1, "out", "output_FL", "FL"),
+        _pw_port(11, 1, "out", "output_FR", "FR"),
+        _pw_node(2, "Meter (2 ch)", mclass=""),
+        _pw_port(20, 2, "in", "input_0", "FL"),
+        _pw_port(21, 2, "in", "input_1", "FR"),
+        _pw_port(22, 2, "out", "output_0", "FL"),
+        _pw_port(23, 2, "out", "output_1", "FR"),
+        _pw_node(3, "dst_sink"),
+        _pw_port(30, 3, "in", "playback_FL", "FL"),
+        _pw_port(31, 3, "in", "playback_FR", "FR"),
+        _pw_link(100, 1, 10, 2, 20),
+        _pw_link(101, 1, 11, 2, 21),
+        _pw_link(102, 2, 22, 3, 30),
+        _pw_link(103, 2, 23, 3, 31),
+    ]
+    calls = []
+    monkeypatch.setattr(pw_utils, "_pw_link", lambda o, i, delete=False: calls.append((o, i, delete)) or _ok_proc())
+    outcome = {}
+
+    ok = pw_utils.ensure_loopback_link("src_node", "dst_sink", data=data, outcome=outcome)
+    assert ok is True
+    assert calls == [], "Must not delete meter links or add duplicate direct links"
+    assert outcome == {"created": 0, "total": 2, "denied": 0}
+
+
+# ── 3. channel_listeners persistence ─────────────────────────────────────────
+
+
+def test_channel_listeners_crud(tmp_path, monkeypatch):
+    monkeypatch.setattr(cl, "CHANNEL_LISTENERS_FILE", tmp_path / "channel_listeners.json")
+
+    assert cl.get_channel_listeners("game") == []
+    assert cl.add_channel_listener("game", "pebble", surround=False) is True
+    assert cl.add_channel_listener("game", "pebble", surround=False) is False  # duplicate guard
+    assert cl.get_channel_listeners("game") == [{"sink": "pebble", "surround": False}]
+
+    assert cl.set_listener_surround("game", "pebble", True) is True
+    assert cl.get_channel_listeners("game") == [{"sink": "pebble", "surround": True}]
+
+    assert cl.remove_channel_listener("game", "pebble") is True
+    assert cl.load_channel_listeners() == {}
+
+    (tmp_path / "channel_listeners.json").write_text("{corrupt")
+    assert cl.load_channel_listeners() == {}
+
+
+# ── 4. sonar_to_pipewire endpoint-swap & multi-listener routing ──────────────
+
+
+@pytest.fixture
+def routing_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(s2p, "CHANNEL_OUTPUTS_FILE", tmp_path / "channel_output_devices.json")
+    monkeypatch.setattr(cl, "CHANNEL_LISTENERS_FILE", tmp_path / "channel_listeners.json")
+    monkeypatch.setattr(routing_rules, "ROUTING_RULES_FILE", tmp_path / "routing_rules.j2")
+    monkeypatch.setattr(s2p, "_get_physical_out_game", lambda: "headset_game")
+    monkeypatch.setattr(s2p, "_get_physical_out_chat", lambda: "headset_chat")
+    monkeypatch.setattr(s2p, "_spatial_enabled", lambda ch: True)
+    monkeypatch.setattr(s2p, "_spatial_mode", lambda ch: "headphones")
+    monkeypatch.setattr(s2p, "_spatial_auto", lambda ch: False)
+    monkeypatch.setattr(pw_utils, "pw_node_exists", lambda name, data=None: True)
+    monkeypatch.setattr(pw_utils, "node_input_channel_count", lambda name, data=None: 2)
+    monkeypatch.setattr(pw_utils, "sink_has_multichannel_stream", lambda name, data=None: False)
+    device_state.set_headset_online(True)
+    yield
+    device_state.set_headset_online(True)
+
+
+def test_endpoint_swap_on_disconnect_stereo_vs_surround(routing_env, monkeypatch):
+    state = {"redir": True, "mode": 1, "dev": "pebble", "surr": False}
+    monkeypatch.setattr(
+        s2p, "_read_disconnect_routing_settings",
+        lambda: (state["redir"], state["mode"], state["dev"], state["surr"]),
+    )
+
+    eq_calls = []
+    out_calls = []
+    multi_calls = []
+    monkeypatch.setattr(
+        pw_utils, "ensure_loopback_link",
+        lambda src, dst, data=None, outcome=None, extra_targets=(): out_calls.append((src, dst, tuple(extra_targets))) or True,
+    )
+    monkeypatch.setattr(
+        pw_utils, "ensure_multi_output_links",
+        lambda src, dsts, data=None: multi_calls.append((src, tuple(dsts))) or True,
+    )
+
+    # Headset ON -> destination is headset, HeSuVi feeds headset
+    device_state.set_headset_online(True)
+    assert s2p.channel_destination("game") == "headset_game"
+    s2p.ensure_spatial_eq_links(("game",), data=[])
+    assert out_calls[-1] == ("effect_output.sonar-game-eq", "effect_input.virtual-surround-7.1-hesuvi", ())
+
+    # Headset OFF + mode 1 + surround=False -> destination is Pebble, Stereo Downmix, HeSuVi unlinked
+    out_calls.clear()
+    eq_calls.clear()
+    multi_calls.clear()
+    device_state.set_headset_online(False)
+    assert s2p.channel_destination("game") == "pebble"
+    assert s2p.channel_destination("chat") == "pebble"
+    s2p.ensure_spatial_eq_links(("game",), data=[])
+    assert out_calls[-1] == ("effect_output.sonar-game-eq", "effect_input.sonar-game-downmix", ())
+    s2p.ensure_physical_output_links(data=[])
+    assert ("effect_output.virtual-surround-7.1-hesuvi", ()) in multi_calls
+    assert ("effect_output.sonar-game-downmix", "pebble", ()) in out_calls
+
+    # Headset OFF + mode 1 + surround=True -> HeSuVi feeds Pebble
+    out_calls.clear()
+    multi_calls.clear()
+    state["surr"] = True
+    s2p.ensure_spatial_eq_links(("game",), data=[])
+    assert out_calls[-1] == ("effect_output.sonar-game-eq", "effect_input.virtual-surround-7.1-hesuvi", ())
+    s2p.ensure_physical_output_links(data=[])
+    assert ("effect_output.virtual-surround-7.1-hesuvi", "pebble", ()) in out_calls
+    assert ("effect_output.sonar-game-downmix", ()) in multi_calls
+
+
+def test_headset_on_with_stereo_listener_avoids_double_summing(routing_env, monkeypatch):
+    monkeypatch.setattr(s2p, "_read_disconnect_routing_settings", lambda: (False, 0, "", False))
+    cl.add_channel_listener("game", "pebble", surround=False)
+
+    calls = []
+    monkeypatch.setattr(
+        pw_utils, "ensure_loopback_link",
+        lambda src, dst, data=None, outcome=None, extra_targets=(): calls.append((src, dst, tuple(extra_targets))) or True,
+    )
+    monkeypatch.setattr(pw_utils, "ensure_multi_output_links", lambda *a, **k: True)
+
+    device_state.set_headset_online(True)
+    s2p.ensure_spatial_eq_links(("game",), data=[])
+    assert calls[-1] == (
+        "effect_output.sonar-game-eq",
+        "effect_input.virtual-surround-7.1-hesuvi",
+        ("effect_input.sonar-game-downmix",),
+    )
+
+    calls.clear()
+    s2p.ensure_physical_output_links(data=[])
+    assert ("effect_output.virtual-surround-7.1-hesuvi", "headset_game", ()) in calls
+    assert ("effect_output.sonar-game-downmix", "pebble", ()) in calls
+
+
+def test_headset_on_with_surround_listener_shares_hesuvi(routing_env, monkeypatch):
+    monkeypatch.setattr(s2p, "_read_disconnect_routing_settings", lambda: (False, 0, "", False))
+    cl.add_channel_listener("game", "second_headset", surround=True)
+
+    calls = []
+    monkeypatch.setattr(
+        pw_utils, "ensure_loopback_link",
+        lambda src, dst, data=None, outcome=None, extra_targets=(): calls.append((src, dst, tuple(extra_targets))) or True,
+    )
+    monkeypatch.setattr(pw_utils, "ensure_multi_output_links", lambda *a, **k: True)
+
+    s2p.ensure_physical_output_links(data=[])
+    assert ("effect_output.virtual-surround-7.1-hesuvi", "headset_game", ("second_headset",)) in calls
+
+
+# ── 5. video_router.live_channel_sinks ───────────────────────────────────────
+
+
+def test_video_router_keeps_all_channels_live_in_endpoint_swap_mode(tmp_path, monkeypatch):
+    monkeypatch.setattr(video_router, "CHANNEL_OUTPUTS_FILE", tmp_path / "channel_output_devices.json")
+    monkeypatch.setattr(
+        GeneralSettings, "read_from_file",
+        staticmethod(lambda: SimpleNamespace(
+            redirect_audio_on_disconnect=True,
+            redirect_disconnect_mode=1,
+            redirect_audio_on_disconnect_device="pebble",
+        )),
+    )
+
+    live = video_router.live_channel_sinks({"pebble", "Arctis_Game", "Arctis_Chat", "Arctis_Media"})
+    assert live == {"Arctis_Game", "Arctis_Chat", "Arctis_Media"}
+
+    # If disconnect target isn't in graph, endpoint-swap channels are not live
+    assert video_router.live_channel_sinks({"Arctis_Game"}) == set()
+
+
+# ── 6. pactl.redirect_audio(..., move_streams=False) ─────────────────────────
+
+
+def test_redirect_audio_move_streams_false_skips_sink_input_move(monkeypatch):
+    from arctis_sound_manager.pactl import PulseAudioManager
+
+    pa = PulseAudioManager.__new__(PulseAudioManager)
+    pa.logger = MagicMock()
+    pa.pulse = MagicMock()
+    pebble = SimpleNamespace(name="pebble", index=10, proplist={"node.name": "pebble", "node.nick": "Pebble"})
+    pa.sink_list_wrapper = MagicMock(return_value=[pebble])
+    monkeypatch.setattr("shutil.which", lambda _: None)
+
+    pa.redirect_audio("pebble", move_streams=False)
+
+    pa.pulse.default_set.assert_called_once_with(pebble)
+    pa.pulse.sink_input_list.assert_not_called()
+    pa.pulse.sink_input_move.assert_not_called()
+
+
+# ── 7. routing_rules Jinja2 evaluation ───────────────────────────────────────
+
+
+def test_routing_rules_missing_file_returns_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(routing_rules, "ROUTING_RULES_FILE", tmp_path / "missing.j2")
+    assert routing_rules.evaluate_channel_rule("game", data=[]) is None
+
+
+def test_routing_rules_evaluates_jinja2_template(tmp_path, monkeypatch):
+    rules_path = tmp_path / "routing_rules.j2"
+    rules_path.write_text(
+        "{% if not headset_online and channel == 'game' %}\n"
+        "destination: {{ find_sink('pebble') }}\n"
+        "surround: false\n"
+        "listener_surround: {{ find_sink('hdmi') }}\n"
+        "{% endif %}\n"
+    )
+    monkeypatch.setattr(routing_rules, "ROUTING_RULES_FILE", rules_path)
+
+    # Provide lightweight jinja2 if not installed in dev venv, or use real jinja2 when present
+    try:
+        import jinja2  # noqa: F401
+    except ImportError:
+        class _FakeTpl:
+            def __init__(self, src):
+                self.src = src
+
+            def render(self, **kw):
+                if not kw["headset_online"] and kw["channel"] == "game":
+                    return f"destination: {kw['find_sink']('pebble')}\nsurround: false\nlistener_surround: {kw['find_sink']('hdmi')}\n"
+                return ""
+
+        fake_j2 = SimpleNamespace(
+            Environment=lambda **kw: SimpleNamespace(from_string=lambda s: _FakeTpl(s)),
+            StrictUndefined=object,
+        )
+        monkeypatch.setitem(sys.modules, "jinja2", fake_j2)
+
+    dump = [
+        _pw_node(1, "alsa_output.usb-Pebble", desc="Pebble V3"),
+        _pw_node(2, "alsa_output.hdmi-tv", desc="Hisense HDMI"),
+    ]
+    res = routing_rules.evaluate_channel_rule("game", data=dump, headset_online=False, dac_connected=True)
+    assert res == {
+        "destination": "alsa_output.usb-Pebble",
+        "surround": False,
+        "listeners": [{"sink": "alsa_output.hdmi-tv", "surround": True}],
+    }
+    assert routing_rules.evaluate_channel_rule("media", data=dump, headset_online=False, dac_connected=True) is None

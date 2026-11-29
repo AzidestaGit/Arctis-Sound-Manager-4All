@@ -67,6 +67,41 @@ def set_channel_output(channel: str, sink_name: str | None) -> None:
         logger.exception("could not retarget channel '%s'", channel)
 
 
+def _apply_channel_outputs_dbus(action: str, channel: str) -> None:
+    try:
+        from arctis_sound_manager.gui.dbus_wrapper import DbusWrapper
+        DbusWrapper.apply_channel_outputs()
+    except Exception:
+        logger.exception("could not %s on channel '%s'", action, channel)
+
+
+def add_listening_device(channel: str, sink_name: str, surround: bool = False) -> bool:
+    """Attach an extra output device to *channel* and apply links immediately."""
+    from arctis_sound_manager import channel_listeners
+    if channel_listeners.add_channel_listener(channel, sink_name, surround=surround):
+        _apply_channel_outputs_dbus("add listening device", channel)
+        return True
+    return False
+
+
+def remove_listening_device(channel: str, sink_name: str) -> bool:
+    """Detach an extra listening device from *channel* and apply immediately."""
+    from arctis_sound_manager import channel_listeners
+    if channel_listeners.remove_channel_listener(channel, sink_name):
+        _apply_channel_outputs_dbus("remove listening device", channel)
+        return True
+    return False
+
+
+def set_listening_device_surround(channel: str, sink_name: str, surround: bool) -> bool:
+    """Toggle Stereo vs. Surround for an attached listening device."""
+    from arctis_sound_manager import channel_listeners
+    if channel_listeners.set_listener_surround(channel, sink_name, surround):
+        _apply_channel_outputs_dbus("update listening device surround", channel)
+        return True
+    return False
+
+
 def channel_output_options(sinks) -> list[tuple[str, str]]:
     """(id, label) pairs for a "send this channel elsewhere" combo.
 

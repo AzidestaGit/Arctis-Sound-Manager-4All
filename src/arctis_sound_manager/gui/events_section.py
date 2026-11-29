@@ -42,6 +42,7 @@ LOGIN_ICON = os.path.join(IMAGES_DIR, "login_icon.svg")
 EVENT_GENERAL_KEYS = (
     'redirect_audio_on_connect', 'redirect_audio_on_connect_channel',
     'redirect_audio_on_disconnect', 'redirect_audio_on_disconnect_device',
+    'redirect_disconnect_mode', 'redirect_disconnect_surround',
     'micro_autoswitch', 'micro_alt_source', 'preset_sync_enabled',
 )
 EVENT_DEVICE_KEYS = ('pm_shutdown', 'auto_off_time_minutes', 'wear_sense')
@@ -292,6 +293,7 @@ class QEventsSection(QWidget):
                 *mic_rows(_MIC_CONNECTION_BIT)]),
             'disconnect': _EventRow(POWER_ICON, [
                 panel('general', 'redirect_audio_on_disconnect', 'redirect_audio_on_disconnect_device',
+                      'redirect_disconnect_mode', 'redirect_disconnect_surround',
                       labels={'redirect_audio_on_disconnect': move,
                               'redirect_audio_on_disconnect_device': to}),
                 *mic_rows(_MIC_CONNECTION_BIT)]),

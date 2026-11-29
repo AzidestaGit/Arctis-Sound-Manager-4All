@@ -290,6 +290,10 @@ class GeneralSettings(JsonSerializable):
     # When disconnecting, redirect to this device
     redirect_audio_on_disconnect: bool = False
     redirect_audio_on_disconnect_device: str|None = None
+    # 0 = move apps to disconnect device (classic); 1 = keep apps on channels & swap endpoint
+    redirect_disconnect_mode: int = 0
+    # False = Stereo on fallback/disconnect endpoint (guided default); True = allow Surround
+    redirect_disconnect_surround: bool = False
 
     # External output device (HDMI, sound card, etc.) shown on home page
     external_output_device: str|None = None
@@ -576,6 +580,8 @@ class GeneralSettings(JsonSerializable):
         # broken feature — the report in discussion #48 is exactly that.
         ConfigSetting('redirect_audio_on_disconnect', SettingType.TOGGLE, False, values={ 'on': True, 'off': False, 'off_label': 'off', 'on_label': 'on' }, inert_without='redirect_audio_on_disconnect_device'),
         ConfigSetting('redirect_audio_on_disconnect_device', SettingType.SELECT, None, options_source='pulse_audio_devices', options_mapping={ 'value': 'id', 'label': 'description' }),
+        ConfigSetting('redirect_disconnect_mode', SettingType.BUTTON_GROUP, 0, values_mapping={0: 'redirect_disconnect_mode_apps', 1: 'redirect_disconnect_mode_endpoints'}),
+        ConfigSetting('redirect_disconnect_surround', SettingType.TOGGLE, False, values={ 'on': True, 'off': False, 'off_label': 'off', 'on_label': 'on' }),
         ConfigSetting('external_output_device', SettingType.SELECT, None, options_source='external_audio_devices', options_mapping={ 'value': 'id', 'label': 'description' }),
         ConfigSetting('preferred_device', SettingType.SELECT, None, options_source='connected_arctis_devices', options_mapping={ 'value': 'id', 'label': 'name' }),
         ConfigSetting('usb_transport', SettingType.BUTTON_GROUP, 1, values_mapping={1: 'usb_transport_hidraw', 0: 'usb_transport_libusb'}),

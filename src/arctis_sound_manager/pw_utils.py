@@ -5,6 +5,7 @@
 PipeWire utilities for native (non-PulseAudio) stream management.
 Used to detect and move apps like mpv/haruna that bypass PulseAudio.
 """
+import collections
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1884,7 +1886,7 @@ def _index_nodes_by_name(data: list) -> dict[str, list[int]]:
     """
     index: dict[str, list[int]] = {}
     for obj in data:
-        if not obj.get("type", "").endswith("Node"):
+        if not isinstance(obj, dict) or not obj.get("type", "").endswith("Node"):
             continue
         props = obj.get("info", {}).get("props", {})
         name = props.get("node.name", "")
@@ -1918,9 +1920,107 @@ def _resolve_unique_node_id(
     return ids[0] if ids else None
 
 
+def _is_meter_node(obj: dict) -> bool:
+    """True when *obj* is a PipeWire/LADSPA level-meter node (e.g. ZestBay meters)."""
+    if not isinstance(obj, dict) or obj.get("type") != "PipeWire:Interface:Node":
+        return False
+    name = str((obj.get("info") or {}).get("props", {}).get("node.name", ""))
+    return "meter" in name.lower()
+
+
+def _reaches_via_meters(data: list, src_id: int, dst_id: int, meter_ids: set[int]) -> bool:
+    """True if *src_id* reaches *dst_id* exclusively through one or more *meter_ids*."""
+    if not meter_ids:
+        return False
+    adj: dict[int, set[int]] = collections.defaultdict(set)
+    for obj in data:
+        if not obj.get("type", "").endswith("Link"):
+            continue
+        props = (obj.get("info") or {}).get("props", {})
+        out_n = props.get("link.output.node")
+        in_n = props.get("link.input.node")
+        if isinstance(out_n, int) and isinstance(in_n, int):
+            adj[out_n].add(in_n)
+
+    q = collections.deque(n for n in adj.get(src_id, ()) if n in meter_ids)
+    seen = set(q)
+    while q:
+        cur = q.popleft()
+        for nxt in adj.get(cur, ()):
+            if nxt == dst_id:
+                return True
+            if nxt in meter_ids and nxt not in seen:
+                seen.add(nxt)
+                q.append(nxt)
+    return False
+
+
+def _link_missing_pairs(
+    out_ports: dict[str, int],
+    in_ports: dict[str, int],
+    existing: set[tuple[int, int]],
+    playback_name: str,
+    target_name: str,
+    *,
+    log_fallback: bool = True,
+) -> tuple[bool, bool, int, int, int]:
+    """Link channel-matched *out_ports* -> *in_ports* skipping *existing* pairs.
+
+    Returns ``(ok, linked_any, created, total_pairs, denied)``.
+    """
+    pairs = _resolve_channel_pairs(out_ports, in_ports)
+    if not pairs:
+        return False, False, 0, 0, 0
+    if log_fallback and not any(channel in in_ports for channel in out_ports):
+        _log_positional_fallback("ensure_loopback_link", playback_name,
+                                 target_name, out_ports, in_ports)
+
+    out_port_to_channel = {port_id: channel for channel, port_id in out_ports.items()}
+    ok = True
+    linked_any = False
+    created = 0
+    denied = 0
+    for out_port, in_port in pairs:
+        channel = out_port_to_channel.get(out_port, "?")
+        if (out_port, in_port) in existing:
+            linked_any = True
+            continue
+        r = _pw_link(out_port, in_port)
+        err = (r.stderr or b"").decode(errors="replace").strip()
+
+        # A refused link is not a broken graph: on systems that start our
+        # clients restricted, PipeWire denies it on permissions alone and
+        # every channel ends up reaching nothing (#181). Raise the
+        # permission for the two clients involved and try once more, rather
+        # than reporting a failure the user cannot act on.
+        if r.returncode != 0 and _LINK_DENIED in err.lower():
+            if grant_link_permissions(out_port, in_port):
+                r = _pw_link(out_port, in_port)
+                err = (r.stderr or b"").decode(errors="replace").strip()
+
+        if r.returncode == 0:
+            linked_any = True
+            created += 1
+        else:
+            ok = False
+            if _LINK_DENIED in err.lower():
+                denied += 1
+            logger.warning(
+                "ensure_loopback_link: pw-link %s→%s (%s) failed: %s",
+                out_port, in_port, channel, err,
+            )
+
+    if created:
+        logger.info(
+            "ensure_loopback_link: '%s' → '%s' (%d/%d channels linked)",
+            playback_name, target_name, created, len(pairs),
+        )
+    return ok, linked_any, created, len(pairs), denied
+
+
 def ensure_loopback_link(
     playback_name: str, target_name: str, data: list | None = None,
-    outcome: dict | None = None,
+    outcome: dict | None = None, extra_targets: Iterable[str] = (),
 ) -> bool:
     """Ensure the playback side of a ``pw-loopback`` is linked to *target_name*.
 
@@ -1931,7 +2031,11 @@ def ensure_loopback_link(
     here, matched channel-for-channel (FL→FL, FR→FR, …). The operation is
     idempotent: correct links already present are left untouched, missing ones
     are created, and any link from the playback node to a node *other* than
-    *target_name* is torn down.
+    *target_name* (or *extra_targets*, or a PipeWire meter node) is torn down.
+
+    When a PipeWire inline meter (e.g. ZestBay) already bridges
+    ``playback_name -> meter(s) -> target``, the hop is treated as satisfied so
+    ASM does not add a duplicate direct link on top of the meter path.
 
     Parameters
     ----------
@@ -1950,14 +2054,16 @@ def ensure_loopback_link(
         and those need opposite responses: recreating the loopback fixes the
         second and makes the first worse, since the new client starts just as
         restricted while the recreation drops whatever audio was flowing (#181).
+    extra_targets:
+        Optional additional destination node names (listening devices) to keep
+        simultaneously linked from *playback_name*.
 
     Returns
     -------
     bool
-        True when every source channel that also exists on the target is linked
-        to it. False when either node is absent from the graph (the loopback is
-        not up yet, or the filter-chain that owns *target_name* is dead) or no
-        channel could be matched, so the caller can retry or escalate.
+        True when every source channel that also exists on *target_name* is linked
+        to it. False when either primary node is absent from the graph or no
+        channel could be matched.
     """
     try:
         if data is None:
@@ -1965,32 +2071,60 @@ def ensure_loopback_link(
 
         nodes_by_name = _index_nodes_by_name(data)
         playback_id = _resolve_unique_node_id(nodes_by_name, playback_name, "ensure_loopback_link")
-        target_id = _resolve_unique_node_id(nodes_by_name, target_name, "ensure_loopback_link")
         if playback_id is None:
             logger.debug(
                 "ensure_loopback_link: playback '%s' not in graph (or "
                 "ambiguous — see any error above)", playback_name,
             )
             return False
-        if target_id is None:
-            logger.debug(
-                "ensure_loopback_link: target '%s' not in graph (or "
-                "ambiguous — see any error above)", target_name,
-            )
+
+        target_id: int | None = None
+        if target_name:
+            target_id = _resolve_unique_node_id(nodes_by_name, target_name, "ensure_loopback_link")
+            if target_id is None:
+                logger.debug(
+                    "ensure_loopback_link: target '%s' not in graph (or "
+                    "ambiguous — see any error above)", target_name,
+                )
+                return False
+
+        extra_resolved: list[tuple[str, int]] = []
+        seen_ids: set[int] = {target_id} if target_id is not None else set()
+        for ex_name in extra_targets:
+            if not ex_name or ex_name == target_name:
+                continue
+            ex_id = _resolve_unique_node_id(nodes_by_name, ex_name, "ensure_loopback_link")
+            if ex_id is not None and ex_id not in seen_ids:
+                seen_ids.add(ex_id)
+                extra_resolved.append((ex_name, ex_id))
+
+        if target_id is None and not extra_resolved:
             return False
 
         out_ports = _node_ports(data, playback_id, "out")
-        in_ports = _node_ports(data, target_id, "in")
-        if not out_ports or not in_ports:
+        if not out_ports:
             logger.warning(
-                "ensure_loopback_link: no matchable ports for '%s'→'%s' (out=%s in=%s)",
-                playback_name, target_name, list(out_ports), list(in_ports),
+                "ensure_loopback_link: no matchable out ports for '%s'",
+                playback_name,
             )
             return False
 
+        in_ports: dict[str, int] = {}
+        if target_id is not None:
+            in_ports = _node_ports(data, target_id, "in")
+            if not in_ports:
+                logger.warning(
+                    "ensure_loopback_link: no matchable ports for '%s'→'%s' (out=%s in=%s)",
+                    playback_name, target_name, list(out_ports), list(in_ports),
+                )
+                return False
+
+        meter_ids = {obj["id"] for obj in data if _is_meter_node(obj)}
+        allowed_ids = seen_ids
+
         # Index links whose OUTPUT node is the playback node: keep the ones that
-        # already point at the target, and collect any stray links to remove.
-        existing: set[tuple[int, int]] = set()
+        # already point at allowed targets or meters, and collect stray links.
+        existing_by_dst: dict[int, set[tuple[int, int]]] = collections.defaultdict(set)
         stray: list[tuple[int, int]] = []
         for obj in data:
             if not obj.get("type", "").endswith("Link"):
@@ -1998,81 +2132,82 @@ def ensure_loopback_link(
             props = obj.get("info", {}).get("props", {})
             if props.get("link.output.node") != playback_id:
                 continue
+            in_node = props.get("link.input.node")
             pair = (props.get("link.output.port"), props.get("link.input.port"))
-            if props.get("link.input.node") == target_id:
-                existing.add(pair)
+            if in_node in allowed_ids or in_node in meter_ids:
+                existing_by_dst[in_node].add(pair)
             else:
                 stray.append(pair)
 
-        # Tear down any link to a node other than the intended target. With
-        # autoconnect=false there should be none, but this keeps the graph clean
-        # if a stray link was created before the flag took effect or by a user.
+        # Tear down any link to a node other than the intended targets/meters.
         for out_port, in_port in stray:
             _pw_link(out_port, in_port, delete=True)
 
-        # Resolve which output port links to which input port: channel-NAME
-        # matching first (FL→FL, FR→FR, …); only if no name is shared between
-        # the two sides does this fall back to positional matching (e.g. an
-        # 8ch positioned source into an AUX0/AUX1-named pro-audio sink —
-        # issue #129).
-        pairs = _resolve_channel_pairs(out_ports, in_ports)
-        if not pairs:
-            # A source channel the target does not expose at all (e.g. a 2ch
-            # loopback into a hypothetical 8ch EQ would leave FC/LFE/… unfed).
-            # All shipped EQ nodes are stereo or match 1:1, so this is
-            # defensive only.
-            return False
-        if not any(channel in in_ports for channel in out_ports):
-            _log_positional_fallback("ensure_loopback_link", playback_name,
-                                     target_name, out_ports, in_ports)
-
-        out_port_to_channel = {port_id: channel for channel, port_id in out_ports.items()}
-
         ok = True
-        linked_any = False
-        created = 0
-        denied = 0
-        for out_port, in_port in pairs:
-            channel = out_port_to_channel.get(out_port, "?")
-            if (out_port, in_port) in existing:
-                linked_any = True
-                continue
-            r = _pw_link(out_port, in_port)
-            err = (r.stderr or b"").decode(errors="replace").strip()
-
-            # A refused link is not a broken graph: on systems that start our
-            # clients restricted, PipeWire denies it on permissions alone and
-            # every channel ends up reaching nothing (#181). Raise the
-            # permission for the two clients involved and try once more, rather
-            # than reporting a failure the user cannot act on.
-            if r.returncode != 0 and _LINK_DENIED in err.lower():
-                if grant_link_permissions(out_port, in_port):
-                    r = _pw_link(out_port, in_port)
-                    err = (r.stderr or b"").decode(errors="replace").strip()
-
-            if r.returncode == 0:
-                linked_any = True
-                created += 1
+        linked_any = True
+        if target_id is not None:
+            if _reaches_via_meters(data, playback_id, target_id, meter_ids):
+                pairs = _resolve_channel_pairs(out_ports, in_ports)
+                if outcome is not None:
+                    outcome.update({"created": 0, "total": len(pairs), "denied": 0})
             else:
-                ok = False
-                if _LINK_DENIED in err.lower():
-                    denied += 1
-                logger.warning(
-                    "ensure_loopback_link: pw-link %s→%s (%s) failed: %s",
-                    out_port, in_port, channel, err,
+                ok, linked_any, created, total_pairs, denied = _link_missing_pairs(
+                    out_ports, in_ports, existing_by_dst[target_id],
+                    playback_name, target_name,
                 )
+                if not total_pairs:
+                    return False
+                if outcome is not None:
+                    outcome.update({"created": created, "total": total_pairs,
+                                    "denied": denied})
 
-        if created:
-            logger.info(
-                "ensure_loopback_link: '%s' → '%s' (%d/%d channels linked)",
-                playback_name, target_name, created, len(pairs),
+        # Best-effort extra listener links (do not fail primary outcome if an
+        # optional listener sink has no matchable ports or rejects a link).
+        for ex_name, ex_id in extra_resolved:
+            if _reaches_via_meters(data, playback_id, ex_id, meter_ids):
+                continue
+            ex_in_ports = _node_ports(data, ex_id, "in")
+            if not ex_in_ports:
+                continue
+            _link_missing_pairs(
+                out_ports, ex_in_ports, existing_by_dst[ex_id],
+                playback_name, ex_name, log_fallback=False,
             )
-        if outcome is not None:
-            outcome.update({"created": created, "total": len(pairs),
-                            "denied": denied})
+
         return linked_any and ok
     except Exception as exc:
         logger.warning("ensure_loopback_link failed: %s", exc)
+        return False
+
+
+def ensure_multi_output_links(
+    playback_name: str, target_names: Iterable[str], data: list | None = None,
+) -> bool:
+    """Link *playback_name* to all *target_names*, or unlink non-meter outputs if empty."""
+    targets = [t for t in target_names if t]
+    if targets:
+        return ensure_loopback_link(playback_name, targets[0], data=data, extra_targets=targets[1:])
+
+    try:
+        if data is None:
+            data = _pw_dump()
+        nodes_by_name = _index_nodes_by_name(data)
+        playback_id = _resolve_unique_node_id(nodes_by_name, playback_name, "ensure_multi_output_links")
+        if playback_id is None:
+            return True
+        meter_ids = {obj["id"] for obj in data if _is_meter_node(obj)}
+        for obj in data:
+            if not obj.get("type", "").endswith("Link"):
+                continue
+            props = obj.get("info", {}).get("props", {})
+            if props.get("link.output.node") != playback_id:
+                continue
+            if props.get("link.input.node") in meter_ids:
+                continue
+            _pw_link(props.get("link.output.port"), props.get("link.input.port"), delete=True)
+        return True
+    except Exception as exc:
+        logger.warning("ensure_multi_output_links failed: %s", exc)
         return False
 
 

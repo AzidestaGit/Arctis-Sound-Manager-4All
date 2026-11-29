@@ -36,6 +36,7 @@ _device_name:        str = ""
 # has no headset to name, so the same rule produced "Generic audio device
 # Game" in every application's output picker (#208).
 _channel_label:      str = ""
+_headset_online:     bool = True
 
 
 def set_current_device(
@@ -48,7 +49,7 @@ def set_current_device(
 ) -> None:
     """Called by CoreEngine after a device is detected."""
     global _physical_out_game, _physical_out_chat, _physical_in, _spatial_engine, _device_name
-    global _channel_label
+    global _channel_label, _headset_online
     with _lock:
         _physical_out_game = physical_out_game
         _physical_out_chat = physical_out_chat
@@ -68,7 +69,7 @@ def set_current_device(
 def clear() -> None:
     """Called by CoreEngine.teardown() when the device disconnects."""
     global _physical_out_game, _physical_out_chat, _physical_in, _spatial_engine, _device_name
-    global _channel_label
+    global _channel_label, _headset_online
     with _lock:
         _channel_label = ""
         _physical_out_game = ""
@@ -76,6 +77,20 @@ def clear() -> None:
         _physical_in       = ""
         _spatial_engine    = "hesuvi"
         _device_name       = ""
+        _headset_online    = True
+
+
+def set_headset_online(online: bool) -> None:
+    """Record the headset's live power state so routing passes can adapt endpoints."""
+    global _headset_online
+    with _lock:
+        _headset_online = bool(online)
+
+
+def is_headset_online() -> bool:
+    """True when the headset is powered on (defaults to True when unset)."""
+    with _lock:
+        return _headset_online
 
 
 def is_device_set() -> bool:

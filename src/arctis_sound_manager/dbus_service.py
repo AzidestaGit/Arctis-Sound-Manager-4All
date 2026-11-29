@@ -702,12 +702,19 @@ class ArctisManagerDbusSettingsService(ServiceInterface):
                 from arctis_sound_manager.pw_utils import apply_force_quantum
                 apply_force_quantum(int(value))
 
-            if setting in ('redirect_audio_on_disconnect', 'redirect_audio_on_disconnect_device'):
+            if setting in ('redirect_audio_on_disconnect', 'redirect_audio_on_disconnect_device',
+                           'redirect_disconnect_mode', 'redirect_disconnect_surround'):
                 # Chosen while the headset is away: follow it now, not at the
                 # next disconnect. A default-sink change and a stream move —
                 # quick, and done here rather than on a thread that could
                 # still be touching PulseAudio after the call returned.
                 try:
+                    if setting in ('redirect_disconnect_mode', 'redirect_disconnect_surround'):
+                        from arctis_sound_manager.sonar_to_pipewire import (
+                            ensure_physical_output_links, ensure_spatial_eq_links,
+                        )
+                        ensure_spatial_eq_links()
+                        ensure_physical_output_links()
                     self.core_engine.follow_disconnect_target()
                 except Exception:
                     self.logger.warning("Could not follow the new disconnect device", exc_info=True)
