@@ -471,7 +471,25 @@ def _sink_name(sinks, index: int) -> str | None:
 CHANNEL_OUTPUTS_FILE = (Path.home() / ".config" / "arctis_manager"
                         / "channel_output_devices.json")
 
-def _endpoint_swap_channels(present_sinks: set[str]) -> set[str]:
+def _target_present(target: str, present_sinks: set[str], sinks: list | None = None) -> bool:
+    """Return True when *target* (``node.name``, ``node.nick``, or description) exists."""
+    if not target:
+        return False
+    if target in present_sinks:
+        return True
+    for s in sinks or ():
+        props = getattr(s, "proplist", None) or {}
+        if target in (
+            getattr(s, "name", ""),
+            props.get("node.nick", ""),
+            getattr(s, "description", ""),
+            props.get("node.description", ""),
+        ):
+            return True
+    return False
+
+
+def _endpoint_swap_channels(present_sinks: set[str], sinks: list | None = None) -> set[str]:
     """Return all ASM channel sinks when endpoint-swap on disconnect is active."""
     try:
         from arctis_sound_manager.settings import GeneralSettings
@@ -481,14 +499,19 @@ def _endpoint_swap_channels(present_sinks: set[str]) -> set[str]:
             and getattr(gs, "redirect_disconnect_mode", 0) == 1
         ):
             target = getattr(gs, "redirect_audio_on_disconnect_device", None) or ""
-            if target and target in present_sinks:
-                return set(_CHANNEL_SINKS.values())
+            if target:
+                if _target_present(target, present_sinks, sinks):
+                    return set(_CHANNEL_SINKS.values())
+            elif sinks:
+                from arctis_sound_manager.pw_utils import is_external_output_sink
+                if any(is_external_output_sink(s) for s in sinks):
+                    return set(_CHANNEL_SINKS.values())
     except Exception:
         pass
     return set()
 
 
-def live_channel_sinks(present_sinks: set[str]) -> set[str]:
+def live_channel_sinks(present_sinks: set[str], sinks: list | None = None) -> set[str]:
     """The channel sinks that still reach a device while the headset is off.
 
     "Headset off means every Arctis channel is dead" was true when a channel
@@ -503,8 +526,23 @@ def live_channel_sinks(present_sinks: set[str]) -> set[str]:
     switched off is dead again — and so is one pointed back at the headset.
     In endpoint-swap mode (``redirect_disconnect_mode == 1``), every channel
     stays live on the disconnect target so apps remain on Game/Chat/Media.
+    Channels with active external listening devices stay live too.
     """
-    live = _endpoint_swap_channels(present_sinks)
+    live = _endpoint_swap_channels(present_sinks, sinks)
+    try:
+        from arctis_sound_manager import channel_listeners
+        for ch, entries in channel_listeners.load_channel_listeners().items():
+            sink = _CHANNEL_SINKS.get(ch)
+            if not sink:
+                continue
+            for entry in entries:
+                l_sink = entry.get("sink") or ""
+                if l_sink and not _is_physical_arctis(l_sink) and _target_present(l_sink, present_sinks, sinks):
+                    live.add(sink)
+                    break
+    except Exception:
+        pass
+
     try:
         prefs = json.loads(CHANNEL_OUTPUTS_FILE.read_text())
     except (OSError, ValueError):
@@ -514,7 +552,7 @@ def live_channel_sinks(present_sinks: set[str]) -> set[str]:
         sink = _CHANNEL_SINKS.get(channel)
         if not sink or not target or _is_physical_arctis(target):
             continue
-        if target in present_sinks:
+        if _target_present(target, present_sinks, sinks):
             live.add(sink)
     return live
 
@@ -870,7 +908,7 @@ def _process_tick(pulse: pulsectl.Pulse) -> None:
     # Which channels still lead somewhere audible with the headset down. A
     # channel with its own output device is not dead just because the headset
     # is, and everything below has to stop assuming otherwise.
-    live_sinks = (live_channel_sinks({s.name for s in sinks})
+    live_sinks = (live_channel_sinks({s.name for s in sinks}, sinks=sinks)
                   if headset_power == HeadsetPower.OFF else set())
     if headset_power == HeadsetPower.OFF and not live_sinks:
         # Headset is off and no channel has an output of its own to fall back

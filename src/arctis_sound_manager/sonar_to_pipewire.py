@@ -681,7 +681,9 @@ def channel_destination(channel: str, data: list | None = None) -> str:
     4. The attached headset physical output.
     """
     from arctis_sound_manager import routing_rules
-    from arctis_sound_manager.pw_utils import pw_node_exists
+    from arctis_sound_manager.pw_utils import (
+        fallback_disconnect_sink_node, pw_node_exists, resolve_sink_node_name,
+    )
 
     physical = (_get_physical_out_chat() if channel == "chat"
                 else _get_physical_out_game())
@@ -689,11 +691,19 @@ def channel_destination(channel: str, data: list | None = None) -> str:
     rule = routing_rules.evaluate_channel_rule(channel, data)
     if rule and rule.get("destination"):
         rule_dest = rule["destination"]
-        if rule_dest == physical or pw_node_exists(rule_dest, data):
+        if rule_dest == physical:
+            return rule_dest
+        resolved_rule = resolve_sink_node_name(rule_dest, data)
+        if resolved_rule:
+            return resolved_rule
+        if pw_node_exists(rule_dest, data):
             return rule_dest
 
     chosen = _load_channel_outputs().get(channel)
     if chosen and chosen != physical:
+        resolved_chosen = resolve_sink_node_name(chosen, data)
+        if resolved_chosen:
+            return resolved_chosen
         if pw_node_exists(chosen, data):
             return chosen
         _log.info("channel '%s': saved output '%s' is not present — using %s",
@@ -701,9 +711,17 @@ def channel_destination(channel: str, data: list | None = None) -> str:
 
     if not device_state.is_headset_online():
         redir_on, redir_mode, redir_dev, _ = _read_disconnect_routing_settings()
-        if redir_on and redir_mode == 1 and redir_dev and redir_dev != physical:
-            if pw_node_exists(redir_dev, data):
-                return redir_dev
+        if redir_on and redir_mode == 1:
+            if redir_dev:
+                resolved_redir = resolve_sink_node_name(redir_dev, data)
+                if not resolved_redir and pw_node_exists(redir_dev, data):
+                    resolved_redir = redir_dev
+            else:
+                resolved_redir = fallback_disconnect_sink_node(
+                    data, exclude_names={physical} if physical else None,
+                )
+            if resolved_redir and resolved_redir != physical:
+                return resolved_redir
 
     return physical
 

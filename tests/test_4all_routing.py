@@ -430,3 +430,88 @@ def test_reconcile_channel_links_updates_non_sonar_loopbacks_and_listeners(routi
     assert ("Arctis_Game_sink_out", "pebble", ()) in calls
     assert ("Arctis_Chat_sink_out", "pebble", ()) in calls
     assert ("Arctis_Media_sink_out", "pebble", ("hdmi_tv",)) in calls
+
+
+# ── 9. node.nick resolution (e.g. "Pebble V3" in general_settings.yaml) ──────
+
+
+def test_disconnect_device_resolves_node_nick_in_engine_and_video_router(tmp_path, monkeypatch):
+    monkeypatch.setattr(s2p, "CHANNEL_OUTPUTS_FILE", tmp_path / "channel_output_devices.json")
+    monkeypatch.setattr(cl, "CHANNEL_LISTENERS_FILE", tmp_path / "channel_listeners.json")
+    monkeypatch.setattr(routing_rules, "ROUTING_RULES_FILE", tmp_path / "routing_rules.j2")
+    monkeypatch.setattr(video_router, "CHANNEL_OUTPUTS_FILE", tmp_path / "channel_output_devices.json")
+    monkeypatch.setattr(s2p, "_get_physical_out_game", lambda: "alsa_output.usb-SteelSeries-00")
+    monkeypatch.setattr(s2p, "_get_physical_out_chat", lambda: "alsa_output.usb-SteelSeries-00")
+    monkeypatch.setattr(
+        GeneralSettings, "read_from_file",
+        staticmethod(lambda: SimpleNamespace(
+            redirect_audio_on_disconnect=True,
+            redirect_disconnect_mode=1,
+            redirect_audio_on_disconnect_device="Pebble V3",
+            redirect_disconnect_surround=False,
+        )),
+    )
+
+    pebble_node_name = "alsa_output.usb-ACTIONS_Pebble_V3-00.analog-stereo"
+    dump = [
+        {
+            "id": 42,
+            "type": "PipeWire:Interface:Node",
+            "info": {
+                "props": {
+                    "node.name": pebble_node_name,
+                    "node.nick": "Pebble V3",
+                    "node.description": "Pebble V3 Analog Stereo",
+                    "media.class": "Audio/Sink",
+                }
+            },
+        },
+        "sentinel-non-dict",
+    ]
+
+    assert pw_utils.resolve_sink_node_name("Pebble V3", dump) == pebble_node_name
+    assert pw_utils.resolve_sink_node_name("Pebble V3 Analog Stereo", dump) == pebble_node_name
+
+    device_state.set_headset_online(False)
+    try:
+        assert s2p.channel_destination("game", data=dump) == pebble_node_name
+        pebble_sink = SimpleNamespace(
+            name=pebble_node_name,
+            description="Pebble V3 Analog Stereo",
+            proplist={"node.nick": "Pebble V3", "node.description": "Pebble V3 Analog Stereo"},
+        )
+        live = video_router.live_channel_sinks({pebble_node_name}, sinks=[pebble_sink])
+        assert live == {"Arctis_Game", "Arctis_Chat", "Arctis_Media"}
+    finally:
+        device_state.set_headset_online(True)
+
+
+# ── 10. Profile persistence of channel_listeners ─────────────────────────────
+
+
+def test_profile_round_trips_channel_listeners_and_backward_compat(tmp_path, monkeypatch):
+    from arctis_sound_manager import profile_manager as pm
+
+    monkeypatch.setattr(pm, "_PROFILES_DIR", tmp_path)
+    p = pm.Profile(
+        name="Desk Mix",
+        presets={},
+        macros={},
+        spatial_audio={},
+        volumes={},
+        channel_listeners={"game": [{"sink": "pebble", "surround": False}]},
+    )
+    p.save()
+    loaded = pm.Profile.load(tmp_path / "desk_mix.json")
+    assert loaded.channel_listeners == {"game": [{"sink": "pebble", "surround": False}]}
+
+    # Old profile JSON without channel_listeners still loads cleanly
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({
+        "name": "Legacy",
+        "presets": {},
+        "macros": {},
+        "spatial_audio": {},
+        "volumes": {},
+    }))
+    assert pm.Profile.load(legacy).channel_listeners == {}

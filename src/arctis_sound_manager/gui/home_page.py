@@ -74,8 +74,16 @@ def _save_hidden_apps(keys: set[str]) -> None:
     tmp.write_text(json.dumps(sorted(keys)))
     tmp.replace(HIDDEN_APPS_FILE)
 
+from arctis_sound_manager import channel_listeners as _channel_listeners
 from arctis_sound_manager.gui.app_icons import app_icon, icon_hint
-from arctis_sound_manager.gui.channel_outputs import describe_channel_routing
+from arctis_sound_manager.gui.channel_outputs import (
+    add_listening_device,
+    channel_output_options,
+    describe_channel_routing,
+    load_channel_outputs,
+    remove_listening_device,
+    set_listening_device_surround,
+)
 from arctis_sound_manager.gui.components import (
     AUX_ICON,
     MIC_ICON,
@@ -637,6 +645,13 @@ class AudioCard(QWidget):
         self._output_btn = self._make_card_button(self._on_output_clicked)
         self._output_btn.setToolTip(I18n.translate("ui", "output_device"))
         self._output_picker = None
+        # Extra listening devices button (+ / +N): available on Game/Chat/Media/Aux
+        # cards in both Hardware EQ and Sonar EQ modes. Hidden until enable_listeners().
+        self._listeners_btn = self._make_card_button(self._on_listeners_clicked)
+        self._listeners_channel = ""
+        self._listeners_options_fn = None
+        self._listeners_changed_cb = None
+        self._listeners_count = 0
         self._style_card_buttons()
         # What the picker currently offers, so a poll that would show the
         # same thing leaves it alone.
@@ -648,6 +663,7 @@ class AudioCard(QWidget):
         buttons_row.addStretch(1)
         buttons_row.addWidget(self._preset_btn)
         buttons_row.addWidget(self._output_btn)
+        buttons_row.addWidget(self._listeners_btn)
         buttons_row.addStretch(1)
         outer.addLayout(buttons_row)
 
@@ -941,6 +957,124 @@ class AudioCard(QWidget):
         """
         self._preset_btn.setStyleSheet(qss)
         self._output_btn.setStyleSheet(qss)
+        self._style_listeners_button()
+
+    def _style_listeners_button(self) -> None:
+        active = self._listeners_count > 0
+        border = self._accent if active else "transparent"
+        fg = self._accent if active else _theme.c("TEXT_SECONDARY")
+        self._listeners_btn.setText(f"+{self._listeners_count}" if active else "+")
+        self._listeners_btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {_theme.c('BG_BUTTON')};
+                color: {fg};
+                border: 1px solid {border};
+                border-radius: 8px;
+                font-size: 9.5pt;
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                background-color: {_theme.c('BG_BUTTON_HOVER')};
+                border-color: {self._accent};
+                color: {self._accent};
+            }}
+        """)
+
+    def enable_listeners(self, channel: str, get_options_fn, on_changed_cb=None) -> None:
+        """Enable the card's direct Listening Devices menu for *channel*."""
+        self._listeners_channel = channel
+        self._listeners_options_fn = get_options_fn
+        self._listeners_changed_cb = on_changed_cb
+        self._listeners_btn.setToolTip(
+            I18n.translate("ui", "add_listening_device")
+            if I18n.translate("ui", "add_listening_device") != "add_listening_device"
+            else "Listening devices"
+        )
+        self._listeners_btn.show()
+        self.refresh_listeners_badge()
+
+    def refresh_listeners_badge(self) -> None:
+        if not self._listeners_channel:
+            return
+        count = len(_channel_listeners.get_channel_listeners(self._listeners_channel))
+        if count != self._listeners_count:
+            self._listeners_count = count
+            self._style_listeners_button()
+
+    def _build_listeners_menu(self) -> QMenu:
+        """Build the popup menu for managing extra listening devices on this card."""
+        menu = QMenu(self)
+        ch = self._listeners_channel
+        if not ch:
+            return menu
+        entries = _channel_listeners.get_channel_listeners(ch)
+        options = self._listeners_options_fn() if callable(self._listeners_options_fn) else []
+        label_map = {dev_id: lbl for dev_id, lbl in options if dev_id}
+        primary = load_channel_outputs().get(ch, "")
+        supports_surround = ch != "chat"
+
+        def _notify():
+            self.refresh_listeners_badge()
+            self._live_routing_sig = None
+            if callable(self._listeners_changed_cb):
+                self._listeners_changed_cb(ch)
+
+        if entries:
+            menu._submenus = []
+            hdr = menu.addAction("Listening devices")
+            hdr.setEnabled(False)
+            for entry in entries:
+                sink = entry["sink"]
+                surr = bool(entry.get("surround", False))
+                name = label_map.get(sink, sink)
+                if supports_surround:
+                    mode = "Surround" if surr else "Stereo"
+                    sub = QMenu(f"✓ {name} ({mode})", menu)
+                    menu._submenus.append(sub)
+                    nxt_mode = "Stereo" if surr else "Surround"
+                    toggle_act = sub.addAction(f"Switch to {nxt_mode}")
+                    toggle_act.triggered.connect(
+                        lambda _=False, s=sink, nxt=(not surr): (
+                            set_listening_device_surround(ch, s, nxt), _notify()
+                        )
+                    )
+                    rm_act = sub.addAction("Remove")
+                    rm_act.triggered.connect(
+                        lambda _=False, s=sink: (remove_listening_device(ch, s), _notify())
+                    )
+                    menu.addMenu(sub)
+                else:
+                    rm_act = menu.addAction(f"✕ Remove {name}")
+                    rm_act.triggered.connect(
+                        lambda _=False, s=sink: (remove_listening_device(ch, s), _notify())
+                    )
+            menu.addSeparator()
+
+        active_sinks = {e["sink"] for e in entries}
+        addable = [
+            (dev_id, lbl) for dev_id, lbl in options
+            if dev_id and dev_id != primary and dev_id not in active_sinks
+        ]
+        add_hdr = menu.addAction("+ Add listening device")
+        add_hdr.setEnabled(False)
+        if addable:
+            for dev_id, lbl in addable:
+                act = menu.addAction(lbl)
+                act.triggered.connect(
+                    lambda _=False, s=dev_id: (
+                        add_listening_device(ch, s, surround=False), _notify()
+                    )
+                )
+        else:
+            none_act = menu.addAction("No other output devices available")
+            none_act.setEnabled(False)
+        return menu
+
+    def _on_listeners_clicked(self) -> None:
+        if not self._listeners_channel:
+            return
+        menu = self._build_listeners_menu()
+        menu.exec(self._listeners_btn.mapToGlobal(self._listeners_btn.rect().bottomLeft()))
 
     def _on_preset_clicked(self):
         if not self._preset_sig:
@@ -1892,18 +2026,21 @@ class HomePage(QWidget):
         self._game_card = AudioCard(I18n.translate("ui", "game"), _theme.c("COLOR_GAME"), GAME_ICON)
         self._game_card.set_on_change(self._on_media_volume_changed)
         self._game_card.set_on_drop(lambda si, app, pid: self._on_stream_drop(si, app, pid, GAME_SINK_NAME))
+        self._game_card.enable_listeners("game", self._listener_device_options, self._on_card_listeners_changed)
         self._cards_layout.addWidget(self._game_card, stretch=1)
 
         # Chat card (Arctis_Chat sink)
         self._chat_card = AudioCard(I18n.translate("ui", "chat"), _theme.c("COLOR_CHAT"), CHAT_ICON)
         self._chat_card.set_on_change(self._on_chat_volume_changed)
         self._chat_card.set_on_drop(lambda si, app, pid: self._on_stream_drop(si, app, pid, CHAT_SINK_NAME))
+        self._chat_card.enable_listeners("chat", self._listener_device_options, self._on_card_listeners_changed)
         self._cards_layout.addWidget(self._chat_card, stretch=1)
 
         # Media card (Arctis_Media sink)
         self._media_card = AudioCard(I18n.translate("ui", "media"), _theme.c("COLOR_AUX"), MEDIA_ICON)
         self._media_card.set_on_change(self._on_aux_volume_changed)
         self._media_card.set_on_drop(lambda si, app, pid: self._on_stream_drop(si, app, pid, MEDIA_SINK_NAME))
+        self._media_card.enable_listeners("media", self._listener_device_options, self._on_card_listeners_changed)
         self._cards_layout.addWidget(self._media_card, stretch=1)
 
         # Aux card — the opt-in fourth playback channel (#209). Built once and
@@ -1913,6 +2050,7 @@ class HomePage(QWidget):
         self._aux_card = AudioCard(I18n.translate("ui", "aux"), _theme.c("COLOR_AUX2"), AUX_ICON)
         self._aux_card.set_on_change(self._on_aux_channel_volume_changed)
         self._aux_card.set_on_drop(lambda si, app, pid: self._on_stream_drop(si, app, pid, AUX_SINK_NAME))
+        self._aux_card.enable_listeners("aux", self._listener_device_options, self._on_card_listeners_changed)
         self._aux_card.setVisible(False)
         self._cards_layout.addWidget(self._aux_card, stretch=1)
 
@@ -2747,6 +2885,25 @@ class HomePage(QWidget):
         for key, card in self._meter_cards():
             card.set_meter_levels(*readings.get(key, (0.0, 0.0)))
 
+    def _listener_device_options(self) -> list[tuple[str, str]]:
+        pulse = self._get_pulse()
+        if pulse is None:
+            return []
+        try:
+            return channel_output_options(pulse.sink_list())
+        except Exception:
+            return []
+
+    def _on_card_listeners_changed(self, channel: str) -> None:
+        card = self._preset_cards.get(channel)
+        if card is not None and card._output_picker is not None and hasattr(card._output_picker, "refresh"):
+            try:
+                card._output_picker.refresh()
+            except Exception:
+                pass
+        if self._pulse is not None:
+            self._poll_volumes()
+
     def _sync_routing_and_meter_targets(
         self, sinks, sink_game, sink_chat, sink_media, sink_aux, sink_master, sink_ext,
     ) -> None:
@@ -2759,6 +2916,7 @@ class HomePage(QWidget):
         ):
             if ch == "aux" and card.isHidden():
                 continue
+            card.refresh_listeners_badge()
             try:
                 short, tip = describe_channel_routing(ch, sinks, headset_online=online)
                 if short:

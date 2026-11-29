@@ -891,6 +891,11 @@ class QSystrayApp(QBaseDesktopApp):
             _tmp = _outputs_file.with_suffix(".tmp")
             _tmp.write_text(_json.dumps(_ch_outputs))
             _tmp.replace(_outputs_file)
+            try:
+                from arctis_sound_manager.gui.dbus_wrapper import DbusWrapper
+                DbusWrapper.apply_channel_outputs()
+            except Exception:
+                pass
         except Exception as e:
             self.logger.warning("Failed to save channel output: %s", e)
         self.menu_setup()

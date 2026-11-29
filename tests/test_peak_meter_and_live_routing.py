@@ -302,3 +302,83 @@ def test_home_page_poll_updates_live_routing_and_meter_targets(routing_files, mo
     finally:
         page.shutdown()
         page.deleteLater()
+
+
+def test_describe_channel_routing_resolves_node_nick_fallback(routing_files, monkeypatch):
+    headset = _sink(
+        "alsa_output.usb-SteelSeries_Arctis_Nova_Pro_Wireless-00.analog-stereo",
+        1,
+        desc="Arctis Nova Pro Wireless",
+        **{"device.vendor.id": "0x1038", "node.nick": "Arctis Nova Pro Wireless"},
+    )
+    pebble = _sink(
+        "alsa_output.usb-ACTIONS_Pebble_V3-00.analog-stereo",
+        2,
+        desc="Pebble V3 Analog Stereo",
+        **{"node.nick": "Pebble V3"},
+    )
+    monkeypatch.setattr(
+        GeneralSettings,
+        "read_from_file",
+        staticmethod(lambda: SimpleNamespace(
+            redirect_audio_on_disconnect=True,
+            redirect_disconnect_mode=1,
+            redirect_audio_on_disconnect_device="Pebble V3",  # saved as node.nick!
+            redirect_disconnect_surround=False,
+        )),
+    )
+
+    short, tip = co.describe_channel_routing("game", [headset, pebble], headset_online=False)
+    assert short == "↳ Pebble V3 Analog Stereo (Stereo)"
+    assert "fallback while headset offline" in tip
+
+
+def test_audio_card_direct_listeners_menu_add_toggle_and_remove(routing_files, monkeypatch):
+    _app()
+    dbus_calls = []
+    import sys
+    monkeypatch.setitem(
+        sys.modules,
+        "arctis_sound_manager.gui.dbus_wrapper",
+        SimpleNamespace(
+            DbusWrapper=SimpleNamespace(apply_channel_outputs=lambda: dbus_calls.append(True))
+        ),
+    )
+
+    pebble_id = "alsa_output.usb-ACTIONS_Pebble_V3-00.analog-stereo"
+    changed = []
+    card = home_page.AudioCard("Game", "#04C5A8")
+    try:
+        card.enable_listeners(
+            "game",
+            lambda: [("", "Arctis Nova Pro Wireless"), (pebble_id, "Pebble V3 Analog Stereo")],
+            lambda ch: changed.append(ch),
+        )
+        assert not card._listeners_btn.isHidden()
+        assert card._listeners_btn.text() == "+"
+
+        # Add listener via menu
+        menu = card._build_listeners_menu()
+        add_act = next(a for a in menu.actions() if a.text() == "Pebble V3 Analog Stereo")
+        add_act.trigger()
+        assert cl.get_channel_listeners("game") == [{"sink": pebble_id, "surround": False}]
+        assert card._listeners_btn.text() == "+1"
+        assert len(dbus_calls) == 1
+
+        # Toggle Stereo -> Surround via submenu
+        menu2 = card._build_listeners_menu()
+        sub = next(a.menu() for a in menu2.actions() if a.menu() is not None)
+        toggle_act = next(a for a in sub.actions() if "Surround" in a.text())
+        toggle_act.trigger()
+        assert cl.get_channel_listeners("game") == [{"sink": pebble_id, "surround": True}]
+
+        # Remove via submenu
+        menu3 = card._build_listeners_menu()
+        sub3 = next(a.menu() for a in menu3.actions() if a.menu() is not None)
+        rm_act = next(a for a in sub3.actions() if a.text() == "Remove")
+        rm_act.trigger()
+        assert cl.get_channel_listeners("game") == []
+        assert card._listeners_btn.text() == "+"
+        assert changed == ["game", "game", "game"]
+    finally:
+        card.deleteLater()

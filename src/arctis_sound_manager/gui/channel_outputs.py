@@ -167,6 +167,7 @@ def describe_channel_routing(
 
     present_sinks: set[str] = set()
     label_map: dict[str, str] = {}
+    alias_to_name: dict[str, str] = {}
     default_headset_label = ""
     detected_physical = ""
 
@@ -177,13 +178,18 @@ def describe_channel_routing(
                 continue
             present_sinks.add(sname)
             props = getattr(sink, "proplist", None) or {}
+            nick = str(props.get("node.nick", "") or "")
             desc = (
                 getattr(sink, "description", "")
                 or props.get("node.description", "")
-                or props.get("node.nick", "")
+                or nick
                 or sname
             )
             label_map[sname] = desc
+            if nick:
+                alias_to_name.setdefault(nick, sname)
+            if desc:
+                alias_to_name.setdefault(desc, sname)
             if not detected_physical and (
                 sname.startswith("alsa_output") or sname.startswith("bluez_output")
             ):
@@ -199,6 +205,8 @@ def describe_channel_routing(
             if dev_id:
                 present_sinks.add(dev_id)
                 label_map[dev_id] = lbl
+                if lbl:
+                    alias_to_name.setdefault(lbl, dev_id)
             elif lbl:
                 default_headset_label = lbl
         physical = (
@@ -208,6 +216,21 @@ def describe_channel_routing(
         ) or "__headset__"
         if default_headset_label:
             label_map.setdefault(physical, default_headset_label)
+
+    def _resolve_target(ident: str) -> str:
+        ident = (ident or "").strip()
+        if not ident:
+            return ""
+        if ident in present_sinks:
+            return ident
+        if ident in alias_to_name:
+            return alias_to_name[ident]
+        # Substring fallback on label/nick when a D-Bus nick omits "Analog Stereo"
+        low = ident.lower()
+        for sname, lbl in label_map.items():
+            if sname in present_sinks and low in lbl.lower():
+                return sname
+        return ""
 
     pw_nodes = [
         {
@@ -237,15 +260,18 @@ def describe_channel_routing(
 
     if rule and rule.get("destination"):
         r_dest = str(rule["destination"])
-        if r_dest == physical or r_dest in present_sinks:
-            dest = r_dest
+        resolved_rule = r_dest if r_dest == physical else _resolve_target(r_dest)
+        if resolved_rule:
+            dest = resolved_rule
             reason = "rule"
 
     if not dest:
         chosen = load_channel_outputs().get(channel)
-        if chosen and chosen != physical and chosen in present_sinks:
-            dest = chosen
-            reason = "override"
+        if chosen and chosen != physical:
+            resolved_chosen = _resolve_target(chosen)
+            if resolved_chosen:
+                dest = resolved_chosen
+                reason = "override"
 
     if not dest and not headset_online:
         try:
@@ -253,9 +279,18 @@ def describe_channel_routing(
             redir_on = bool(getattr(gs, "redirect_audio_on_disconnect", False))
             redir_mode = int(getattr(gs, "redirect_disconnect_mode", 0) or 0)
             redir_dev = str(getattr(gs, "redirect_audio_on_disconnect_device", "") or "")
-            if redir_on and redir_mode == 1 and redir_dev and redir_dev != physical:
-                if redir_dev in present_sinks:
-                    dest = redir_dev
+            if redir_on and redir_mode == 1:
+                resolved_redir = _resolve_target(redir_dev) if redir_dev else next(
+                    (
+                        s for s in sorted(present_sinks)
+                        if s != physical
+                        and (s.startswith("alsa_output") or s.startswith("bluez_output"))
+                        and "SteelSeries" not in s
+                    ),
+                    "",
+                )
+                if resolved_redir and resolved_redir != physical:
+                    dest = resolved_redir
                     reason = "fallback"
                     fallback_surround = bool(getattr(gs, "redirect_disconnect_surround", False))
         except Exception:

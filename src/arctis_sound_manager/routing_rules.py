@@ -23,7 +23,7 @@ def _sinks_from_pw_dump(data: list | None) -> list[SimpleNamespace]:
         return []
     sinks: list[SimpleNamespace] = []
     for obj in data:
-        if obj.get("type") != "PipeWire:Interface:Node":
+        if not isinstance(obj, dict) or obj.get("type") != "PipeWire:Interface:Node":
             continue
         props = (obj.get("info") or {}).get("props") or {}
         if props.get("media.class") != "Audio/Sink":
@@ -31,8 +31,9 @@ def _sinks_from_pw_dump(data: list | None) -> list[SimpleNamespace]:
         name = str(props.get("node.name", "") or "")
         if not name:
             continue
-        desc = str(props.get("node.description", "") or props.get("node.nick", "") or name)
-        sinks.append(SimpleNamespace(name=name, description=desc))
+        nick = str(props.get("node.nick", "") or "")
+        desc = str(props.get("node.description", "") or nick or name)
+        sinks.append(SimpleNamespace(name=name, nick=nick, description=desc))
     return sinks
 
 
@@ -70,10 +71,10 @@ def evaluate_channel_rule(
         if not q:
             return ""
         for s in sinks:
-            if s.name.lower() == q:
+            if s.name.lower() == q or getattr(s, "nick", "").lower() == q:
                 return s.name
         for s in sinks:
-            if q in s.name.lower() or q in s.description.lower():
+            if q in s.name.lower() or q in s.description.lower() or q in getattr(s, "nick", "").lower():
                 return s.name
         return ""
 

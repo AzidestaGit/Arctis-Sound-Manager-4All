@@ -1345,12 +1345,71 @@ def pw_node_exists(name: str, data: list | None = None) -> bool:
     if data is None:
         data = _pw_dump()
     for obj in data:
-        if not obj.get("type", "").endswith("Node"):
+        if not isinstance(obj, dict) or not obj.get("type", "").endswith("Node"):
             continue
         props = obj.get("info", {}).get("props", {})
         if props.get("node.name") == name:
             return True
     return False
+
+
+def resolve_sink_node_name(identifier: str, data: list | None = None) -> str:
+    """Resolve a sink *identifier* (``node.name``, ``node.nick``, or ``node.description``)
+    to its live PipeWire ``node.name``, or ``""`` when absent.
+
+    GeneralSettings fields such as ``redirect_audio_on_disconnect_device`` store
+    the ``node.nick`` (e.g. ``"Pebble V3"``) returned by D-Bus sink pickers,
+    while PipeWire linking requires the exact ``node.name`` (e.g.
+    ``"alsa_output.usb-ACTIONS_Pebble_V3-00.analog-stereo"``).
+    """
+    ident = (identifier or "").strip()
+    if not ident:
+        return ""
+    if data is None:
+        data = _pw_dump()
+
+    nick_match = ""
+    desc_match = ""
+    for obj in data:
+        if not isinstance(obj, dict) or not obj.get("type", "").endswith("Node"):
+            continue
+        props = (obj.get("info") or {}).get("props") or {}
+        name = str(props.get("node.name", "") or "")
+        if not name:
+            continue
+        if name == ident:
+            return name
+        if props.get("media.class") != "Audio/Sink":
+            continue
+        if not nick_match and str(props.get("node.nick", "") or "") == ident:
+            nick_match = name
+        elif not desc_match and str(props.get("node.description", "") or "") == ident:
+            desc_match = name
+    return nick_match or desc_match
+
+
+def fallback_disconnect_sink_node(
+    data: list | None = None, exclude_names: set[str] | None = None,
+) -> str:
+    """Pick the best non-SteelSeries physical sink ``node.name`` in *data*, or ``""``."""
+    if data is None:
+        data = _pw_dump()
+    excluded = exclude_names or set()
+    for obj in data:
+        if not isinstance(obj, dict) or not obj.get("type", "").endswith("Node"):
+            continue
+        props = (obj.get("info") or {}).get("props") or {}
+        if props.get("media.class") != "Audio/Sink":
+            continue
+        name = str(props.get("node.name", "") or "")
+        if not name or name in excluded:
+            continue
+        if not (name.startswith("alsa_output") or name.startswith("bluez_output")):
+            continue
+        if "SteelSeries" in name or str(props.get("device.vendor.id", "")) == "0x1038":
+            continue
+        return name
+    return ""
 
 
 # ASM's own PipeWire nodes that are, structurally, output streams: the

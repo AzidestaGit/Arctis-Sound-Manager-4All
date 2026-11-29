@@ -91,6 +91,9 @@ class Profile:
     # Per-channel output device mapping. Older profiles don't have this — defaults
     # to {} (no change on restore).
     output_devices: dict = field(default_factory=dict)
+    # Per-channel extra listening devices mapping. Older profiles don't have this
+    # — defaults to {} (no change on restore).
+    channel_listeners: dict = field(default_factory=dict)
     # Which cards the Channels page shows: {"hidden": [...], "aux": bool,
     # "output": bool}. Older profiles don't have this — {} leaves the page
     # as it is.
@@ -115,6 +118,7 @@ class Profile:
         data.setdefault("dac", {})           # pre-v1.0.80
         data.setdefault("custom_eq_bands", [])  # pre-v1.1.25
         data.setdefault("output_devices", {})   # pre-v1.1.29
+        data.setdefault("channel_listeners", {})  # pre-4all
         data.setdefault("channels", {})         # pre-v1.5.1
         return Profile(**data)
 
@@ -156,12 +160,14 @@ def snapshot_current() -> Profile:
     spatial = _load_spatial_audio()
     volumes = _snapshot_volumes()
     eq_mode = _current_eq_mode()
+    from arctis_sound_manager import channel_listeners as _cl
     custom_eq_bands = _snapshot_custom_eq()
     dac = _snapshot_dac()
     return Profile(name="", presets=presets, macros=macros,
                    spatial_audio=spatial, volumes=volumes, eq_mode=eq_mode,
                    dac=dac, custom_eq_bands=custom_eq_bands,
                    output_devices=_load_channel_outputs(),
+                   channel_listeners=_cl.load_channel_listeners(),
                    channels=_snapshot_channels())
 
 
@@ -288,6 +294,16 @@ def apply_profile(profile: Profile) -> None:
     output_devices = getattr(profile, "output_devices", None) or {}
     if output_devices:
         _apply_output_devices(output_devices)
+
+    listeners = getattr(profile, "channel_listeners", None)
+    if isinstance(listeners, dict) and listeners:
+        try:
+            from arctis_sound_manager import channel_listeners as _cl
+            _cl.save_channel_listeners(listeners)
+            from arctis_sound_manager.gui.dbus_wrapper import DbusWrapper
+            DbusWrapper.apply_channel_outputs()
+        except Exception:
+            pass
 
     channels = getattr(profile, "channels", None) or {}
     if channels:
