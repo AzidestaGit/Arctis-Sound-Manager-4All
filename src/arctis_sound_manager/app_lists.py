@@ -63,8 +63,10 @@ def _load() -> tuple[frozenset[str], frozenset[str]]:
         except Exception as exc:
             logger.warning("ignoring unreadable %s: %r", APP_LISTS_FILE, exc)
     removed = _names(user.get("remove"))
-    media = frozenset((_names(list(DEFAULT_MEDIA_APPS)) | _names(user.get("media"))) - removed)
-    chat = frozenset((_names(list(DEFAULT_CHAT_APPS)) | _names(user.get("chat"))) - removed)
+    user_media, user_chat = _names(user.get("media")), _names(user.get("chat"))
+    # A name the user put in one list leaves the other list's defaults.
+    media = frozenset((_names(list(DEFAULT_MEDIA_APPS)) - removed - user_chat) | user_media)
+    chat = frozenset((_names(list(DEFAULT_CHAT_APPS)) - removed - user_media) | user_chat)
     _cache.update(mtime=mtime, media=media, chat=chat)
     return media, chat
 
@@ -77,3 +79,78 @@ def is_media_app(*names: str) -> bool:
 def is_chat_app(*names: str) -> bool:
     _, chat = _load()
     return any(n.casefold() in chat for n in names if n)
+
+
+# ── Editing (used by the Settings page) ───────────────────────────────────────
+
+_DEFAULTS = {"media": DEFAULT_MEDIA_APPS, "chat": DEFAULT_CHAT_APPS}
+
+
+def _read_user() -> dict:
+    try:
+        raw = json.loads(APP_LISTS_FILE.read_text())
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_user(data: dict) -> None:
+    APP_LISTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = APP_LISTS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(APP_LISTS_FILE)
+
+
+def app_names(kind: str) -> list[str]:
+    """Names in the *kind* list ("media" or "chat") as shown to the user, sorted."""
+    user = _read_user()
+    other = "chat" if kind == "media" else "media"
+    hidden = _names(user.get("remove")) | _names(user.get(other))
+    names: dict[str, str] = {}
+    for n in _DEFAULTS[kind]:
+        if n.casefold() not in hidden:
+            names.setdefault(n.casefold(), n)
+    for n in user.get(kind) or []:
+        if isinstance(n, str) and n.strip():
+            names.setdefault(n.strip().casefold(), n.strip())
+    return sorted(names.values(), key=str.casefold)
+
+
+def add_app(kind: str, name: str) -> bool:
+    name = (name or "").strip()
+    if not name:
+        return False
+    user = _read_user()
+    key = name.casefold()
+    user["remove"] = [n for n in user.get("remove") or [] if isinstance(n, str) and n.casefold() != key]
+    other = "chat" if kind == "media" else "media"
+    user[other] = [n for n in user.get(other) or [] if isinstance(n, str) and n.casefold() != key]
+    current = [n for n in user.get(kind) or [] if isinstance(n, str)]
+    if key not in {n.casefold() for n in current} and key not in _names(list(_DEFAULTS[kind])):
+        current.append(name)
+    user[kind] = current
+    _write_user(user)
+    return True
+
+
+def remove_app(kind: str, name: str) -> bool:
+    key = (name or "").strip().casefold()
+    if not key:
+        return False
+    user = _read_user()
+    user[kind] = [n for n in user.get(kind) or [] if isinstance(n, str) and n.casefold() != key]
+    if key in _names(list(_DEFAULTS[kind])):
+        removed = [n for n in user.get("remove") or [] if isinstance(n, str)]
+        if key not in {n.casefold() for n in removed}:
+            removed.append(name.strip())
+        user["remove"] = removed
+    _write_user(user)
+    return True
+
+
+def reset_app_lists() -> None:
+    """Back to the built-in lists: the user's file is removed."""
+    try:
+        APP_LISTS_FILE.unlink()
+    except FileNotFoundError:
+        pass

@@ -53,3 +53,23 @@ def test_edit_is_picked_up_without_restart(user_file):
 def test_bad_file_means_defaults(user_file):
     user_file.write_text("{nope")
     assert _auto_route("Spotify", {}) == "Arctis_Media"
+
+
+def test_moving_a_default_to_the_other_list():
+    app_lists.add_app("chat", "Firefox")
+    assert _auto_route("Firefox", {}) == "Arctis_Chat"
+    assert "Firefox" not in app_lists.app_names("media")
+    assert "Firefox" in app_lists.app_names("chat")
+
+
+def test_remove_then_reset_brings_defaults_back():
+    app_lists.remove_app("media", "Spotify")
+    assert _auto_route("Spotify", {}) is None
+    app_lists.reset_app_lists()
+    assert _auto_route("Spotify", {}) == "Arctis_Media"
+
+
+def test_no_length_cap():
+    for i in range(500):
+        app_lists.add_app("media", f"App {i}")
+    assert _auto_route("App 499", {}) == "Arctis_Media"
