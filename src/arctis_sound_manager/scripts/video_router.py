@@ -201,11 +201,55 @@ def _pid_launched_by_steam(pid: str) -> bool:
     return False
 
 
+# (monotonic time read, value): the setting is read at most every few seconds,
+# not on every stream of every tick.
+_system_channel_cache: tuple[float, bool] = (-1e9, False)
+_SYSTEM_CHANNEL_TTL = 5.0
+
+
+def _system_channel_on() -> bool:
+    """Whether the optional System sounds channel is switched on."""
+    global _system_channel_cache
+    now = time.monotonic()
+    if now - _system_channel_cache[0] < _SYSTEM_CHANNEL_TTL:
+        return _system_channel_cache[1]
+    try:
+        from arctis_sound_manager.settings import GeneralSettings
+        on = bool(GeneralSettings.read_from_file().system_channel_enabled)
+    except Exception:  # noqa: BLE001
+        on = False
+    _system_channel_cache = (now, on)
+    return on
+
+
+def _is_system_sound(app: str, binary: str, proplist: dict) -> bool:
+    """A notification or event sound: tagged media.role=event, or a known name."""
+    if str(proplist.get("media.role", "")).lower() == "event":
+        return True
+    return app_lists.is_system_app(app, binary)
+
+
+def _remember_auto_route(app: str, proplist: dict, auto: str) -> bool:
+    """Whether to save an auto-route as the app's override.
+
+    Not for a System sound caught only by media.role=event: a browser or a
+    game can tag one beep as an event, and saving it would pin all of that
+    app's sound to System for good.
+    """
+    if auto != "Arctis_System":
+        return True
+    return app_lists.is_system_app(app, proplist.get("application.process.binary", ""))
+
+
 def _auto_route(app: str, proplist: dict) -> str | None:
     """Return an Arctis sink name for an app based on heuristics, or None."""
     binary = proplist.get("application.process.binary", "")
     if binary in _GAME_BINARIES:
         return "Arctis_Game"
+    # Only while the channel exists: with it off these sounds keep going
+    # wherever they went before, and nothing is saved for them.
+    if _system_channel_on() and _is_system_sound(app, binary, proplist):
+        return "Arctis_System"
     if app_lists.is_media_app(app, binary):
         return "Arctis_Media"
     if app_lists.is_chat_app(app):
@@ -1138,8 +1182,9 @@ def _process_tick(pulse: pulsectl.Pulse) -> None:
                 wanted = auto
             elif auto:
                 log.info("Auto-route: '%s' -> %s", app, auto)
-                overrides[key] = auto
-                save_overrides(overrides)
+                if _remember_auto_route(app, si.proplist, auto):
+                    overrides[key] = auto
+                    save_overrides(overrides)
                 wanted = auto
 
         if wanted is not None and not _reachable(wanted):
@@ -1253,8 +1298,9 @@ def _process_tick(pulse: pulsectl.Pulse) -> None:
                     )
             if auto:
                 log.info("Auto-route (native): '%s' -> %s", app, auto)
-                overrides[key] = auto
-                save_overrides(overrides)
+                if _remember_auto_route(app, s.get("props", {}), auto):
+                    overrides[key] = auto
+                    save_overrides(overrides)
                 wanted = auto
 
         if wanted is not None and not _reachable(wanted):

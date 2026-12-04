@@ -252,8 +252,7 @@ class AppListEditor(QWidget):
             self._changed()
 
     def _reset(self) -> None:
-        # One file holds both lists, so this resets Media and Chat together.
-        app_lists.reset_app_lists()
+        app_lists.reset_app_lists(self._kind)
         self._changed()
 
     def _changed(self) -> None:

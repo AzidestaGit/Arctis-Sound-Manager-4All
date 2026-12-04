@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Which apps go to the Media and Chat channels by name.
+"""Which apps go to the Media, Chat and System sounds channels by name.
 
 Built-in defaults live here. The user can add names (or hide a built-in one)
 in ``~/.config/arctis_manager/app_lists.json``::
 
-    {"media": ["My Player"], "chat": ["Zoom"], "remove": ["Signal"]}
+    {"media": ["My Player"], "chat": ["Zoom"], "system": ["my-notifier"],
+     "remove": ["Signal"]}
 
 Names are compared ignoring upper/lower case. A bad or missing file means
 "defaults only". The file is re-read only when it changes on disk.
@@ -38,7 +39,20 @@ DEFAULT_CHAT_APPS = (
     "WEBRTC VoiceEngine", "Discord", "TeamSpeak", "Mumble", "Element", "Signal",
 )
 
-_cache: dict = {"mtime": None, "media": None, "chat": None}
+# Sound-effect libraries and notification daemons. Streams that carry
+# media.role=event are caught too, whatever their name.
+DEFAULT_SYSTEM_APPS = (
+    "canberra", "libcanberra", "canberra-gtk-play", "gsound", "plasmashell",
+    "KDE Notifications", "knotify", "gnome-shell", "GNOME Shell",
+    "dunst", "mako", "swaync", "xfce4-notifyd", "notify-osd",
+    "notification-daemon", "mate-notification-daemon", "cinnamon",
+)
+
+KINDS = ("media", "chat", "system")
+_DEFAULTS = {"media": DEFAULT_MEDIA_APPS, "chat": DEFAULT_CHAT_APPS,
+             "system": DEFAULT_SYSTEM_APPS}
+
+_cache: dict = {"mtime": None, "lists": None}
 
 
 def _names(raw) -> set[str]:
@@ -47,14 +61,24 @@ def _names(raw) -> set[str]:
     return {n.strip().casefold() for n in raw if isinstance(n, str) and n.strip()}
 
 
-def _load() -> tuple[frozenset[str], frozenset[str]]:
+def _resolve(user: dict) -> dict[str, frozenset[str]]:
+    removed = _names(user.get("remove"))
+    mine = {k: _names(user.get(k)) for k in KINDS}
+    out = {}
+    for kind in KINDS:
+        # A name the user put in one list leaves the other lists' defaults.
+        elsewhere = set().union(*(mine[k] for k in KINDS if k != kind))
+        out[kind] = frozenset((_names(list(_DEFAULTS[kind])) - removed - elsewhere) | mine[kind])
+    return out
+
+
+def _load() -> dict[str, frozenset[str]]:
     try:
         mtime = APP_LISTS_FILE.stat().st_mtime_ns
     except OSError:
         mtime = None
-    if _cache["media"] is not None and _cache["mtime"] == mtime:
-        return _cache["media"], _cache["chat"]
-
+    if _cache["lists"] is not None and _cache["mtime"] == mtime:
+        return _cache["lists"]
     user: dict = {}
     if mtime is not None:
         try:
@@ -62,29 +86,29 @@ def _load() -> tuple[frozenset[str], frozenset[str]]:
             user = raw if isinstance(raw, dict) else {}
         except Exception as exc:
             logger.warning("ignoring unreadable %s: %r", APP_LISTS_FILE, exc)
-    removed = _names(user.get("remove"))
-    user_media, user_chat = _names(user.get("media")), _names(user.get("chat"))
-    # A name the user put in one list leaves the other list's defaults.
-    media = frozenset((_names(list(DEFAULT_MEDIA_APPS)) - removed - user_chat) | user_media)
-    chat = frozenset((_names(list(DEFAULT_CHAT_APPS)) - removed - user_media) | user_chat)
-    _cache.update(mtime=mtime, media=media, chat=chat)
-    return media, chat
+    lists = _resolve(user)
+    _cache.update(mtime=mtime, lists=lists)
+    return lists
+
+
+def _is(kind: str, names) -> bool:
+    lists = _load()[kind]
+    return any(n.casefold() in lists for n in names if n)
 
 
 def is_media_app(*names: str) -> bool:
-    media, _ = _load()
-    return any(n.casefold() in media for n in names if n)
+    return _is("media", names)
 
 
 def is_chat_app(*names: str) -> bool:
-    _, chat = _load()
-    return any(n.casefold() in chat for n in names if n)
+    return _is("chat", names)
+
+
+def is_system_app(*names: str) -> bool:
+    return _is("system", names)
 
 
 # ── Editing (used by the Settings page) ───────────────────────────────────────
-
-_DEFAULTS = {"media": DEFAULT_MEDIA_APPS, "chat": DEFAULT_CHAT_APPS}
-
 
 def _read_user() -> dict:
     try:
@@ -101,17 +125,21 @@ def _write_user(data: dict) -> None:
     tmp.replace(APP_LISTS_FILE)
 
 
+def _strs(raw) -> list[str]:
+    return [n for n in raw or [] if isinstance(n, str)]
+
+
 def app_names(kind: str) -> list[str]:
-    """Names in the *kind* list ("media" or "chat") as shown to the user, sorted."""
+    """Names in the *kind* list as shown to the user, sorted."""
     user = _read_user()
-    other = "chat" if kind == "media" else "media"
-    hidden = _names(user.get("remove")) | _names(user.get(other))
+    hidden = _names(user.get("remove")).union(
+        *(_names(user.get(k)) for k in KINDS if k != kind))
     names: dict[str, str] = {}
     for n in _DEFAULTS[kind]:
         if n.casefold() not in hidden:
             names.setdefault(n.casefold(), n)
-    for n in user.get(kind) or []:
-        if isinstance(n, str) and n.strip():
+    for n in _strs(user.get(kind)):
+        if n.strip():
             names.setdefault(n.strip().casefold(), n.strip())
     return sorted(names.values(), key=str.casefold)
 
@@ -122,10 +150,11 @@ def add_app(kind: str, name: str) -> bool:
         return False
     user = _read_user()
     key = name.casefold()
-    user["remove"] = [n for n in user.get("remove") or [] if isinstance(n, str) and n.casefold() != key]
-    other = "chat" if kind == "media" else "media"
-    user[other] = [n for n in user.get(other) or [] if isinstance(n, str) and n.casefold() != key]
-    current = [n for n in user.get(kind) or [] if isinstance(n, str)]
+    user["remove"] = [n for n in _strs(user.get("remove")) if n.casefold() != key]
+    for other in KINDS:
+        if other != kind:
+            user[other] = [n for n in _strs(user.get(other)) if n.casefold() != key]
+    current = _strs(user.get(kind))
     if key not in {n.casefold() for n in current} and key not in _names(list(_DEFAULTS[kind])):
         current.append(name)
     user[kind] = current
@@ -138,9 +167,9 @@ def remove_app(kind: str, name: str) -> bool:
     if not key:
         return False
     user = _read_user()
-    user[kind] = [n for n in user.get(kind) or [] if isinstance(n, str) and n.casefold() != key]
+    user[kind] = [n for n in _strs(user.get(kind)) if n.casefold() != key]
     if key in _names(list(_DEFAULTS[kind])):
-        removed = [n for n in user.get("remove") or [] if isinstance(n, str)]
+        removed = _strs(user.get("remove"))
         if key not in {n.casefold() for n in removed}:
             removed.append(name.strip())
         user["remove"] = removed
@@ -148,9 +177,20 @@ def remove_app(kind: str, name: str) -> bool:
     return True
 
 
-def reset_app_lists() -> None:
-    """Back to the built-in lists: the user's file is removed."""
-    try:
-        APP_LISTS_FILE.unlink()
-    except FileNotFoundError:
-        pass
+def reset_app_lists(kind: str | None = None) -> None:
+    """Back to the built-in names: one list (*kind*), or all of them."""
+    if kind is None:
+        try:
+            APP_LISTS_FILE.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    user = _read_user()
+    defaults = _names(list(_DEFAULTS[kind]))
+    user.pop(kind, None)
+    user["remove"] = [n for n in _strs(user.get("remove")) if n.casefold() not in defaults]
+    # Its built-in names that were moved to another list come back too.
+    for other in KINDS:
+        if other != kind:
+            user[other] = [n for n in _strs(user.get(other)) if n.casefold() not in defaults]
+    _write_user(user)
