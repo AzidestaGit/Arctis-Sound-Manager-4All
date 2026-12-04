@@ -4433,6 +4433,17 @@ class CoreEngine:
             self.logger.warning("could not list sinks for the disconnect fallback: %r", exc)
             return None
 
+        # The user's ordered priority list wins over PulseAudio's own idea.
+        # Empty list (the default) or nothing on it is on: old behaviour below.
+        from arctis_sound_manager import output_priority
+        listed = output_priority.pick_output(
+            output_priority.load_output_priority(),
+            device_state.is_headset_online(),
+            [getattr(s, 'name', '') for s in sinks],
+        )
+        if listed:
+            return listed
+
         candidates = []
         for sink in sinks:
             name = getattr(sink, 'name', '') or ''

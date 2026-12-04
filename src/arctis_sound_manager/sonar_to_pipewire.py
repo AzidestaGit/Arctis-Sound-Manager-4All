@@ -670,15 +670,44 @@ def _read_disconnect_routing_settings() -> tuple[bool, int, str, bool]:
         return False, 0, "", False
 
 
+def priority_destination(data: list | None = None) -> tuple[str, bool] | None:
+    """Pick the output from the user's ordered priority list.
+
+    Returns ``(sink_node_name, is_arctis_entry)`` for the first entry that is on,
+    or ``None`` when the list is empty or nothing on it is on (callers then keep
+    their old behaviour). An Arctis entry is on only while the headset reports
+    it is online; any other entry is on when its sink exists in PipeWire.
+    """
+    from arctis_sound_manager import output_priority
+    from arctis_sound_manager.pw_utils import pw_node_exists, resolve_sink_node_name
+
+    entries = output_priority.load_output_priority()
+    if not entries:
+        return None
+    resolved: list[dict] = []
+    for entry in entries:
+        sink = entry["sink"]
+        node = sink if pw_node_exists(sink, data) else resolve_sink_node_name(sink, data)
+        if node:
+            resolved.append({"sink": node, "arctis": entry["arctis"]})
+    picked = output_priority.pick_output(
+        resolved, device_state.is_headset_online(), [e["sink"] for e in resolved],
+    )
+    if picked is None:
+        return None
+    return picked, next(e["arctis"] for e in resolved if e["sink"] == picked)
+
+
 def channel_destination(channel: str, data: list | None = None) -> str:
     """Which device *channel* should end up on.
 
     Checks in order:
     1. Optional ``routing_rules.j2`` custom override (when present & valid).
     2. Explicit per-channel override in ``channel_output_devices.json``.
-    3. Endpoint-swap fallback when the headset is offline and
+    3. First "on" device of the output priority list (when the list is set).
+    4. Endpoint-swap fallback when the headset is offline and
        ``redirect_disconnect_mode == 1`` (keeps apps on Game/Chat/Media).
-    4. The attached headset physical output.
+    5. The attached headset physical output.
     """
     from arctis_sound_manager import routing_rules
     from arctis_sound_manager.pw_utils import (
@@ -708,6 +737,12 @@ def channel_destination(channel: str, data: list | None = None) -> str:
             return chosen
         _log.info("channel '%s': saved output '%s' is not present — using %s",
                   channel, chosen, physical or "(no device)")
+
+    prio = priority_destination(data)
+    if prio:
+        sink, is_arctis = prio
+        # The headset entry means "the headset": for Chat that is its own PCM.
+        return (physical or sink) if is_arctis else sink
 
     if not device_state.is_headset_online():
         redir_on, redir_mode, redir_dev, _ = _read_disconnect_routing_settings()
