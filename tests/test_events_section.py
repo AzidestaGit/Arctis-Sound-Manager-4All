@@ -84,3 +84,25 @@ def test_each_mic_switch_flips_only_its_own_bit(section, monkeypatch):
     section._on_mic_toggled(ev._MIC_MUTE_BIT, Qt.CheckState.Unchecked)
     sent.assert_called_with('micro_autoswitch', 1)                       # connection only
     assert [t.toggle.isChecked() for t, _ in section._mic_toggles] == [True, True, False]
+
+
+def test_route_dropdown_matches_the_two_saved_settings():
+    assert ev.route_choice({'redirect_audio_on_disconnect': False}) == ev._ROUTE_LEAVE
+    assert ev.route_choice({'redirect_audio_on_disconnect': True,
+                            'redirect_disconnect_mode': 0}) == ev._ROUTE_MOVE_APPS
+    assert ev.route_choice({'redirect_audio_on_disconnect': True,
+                            'redirect_disconnect_mode': 1}) == ev._ROUTE_SWAP
+    assert ev.route_choice({'redirect_audio_on_disconnect': True}) == ev._ROUTE_SWAP  # default mode is 1
+
+
+def test_route_dropdown_saves_the_same_settings_as_before(section, monkeypatch):
+    sent = MagicMock()
+    monkeypatch.setattr(ev.DbusWrapper, 'change_setting', sent)
+    section.update_settings(_settings(general={'redirect_audio_on_disconnect': False}))
+    assert section._route_combo.currentData() == ev._ROUTE_LEAVE
+    section._route_combo.setCurrentIndex(ev._ROUTE_MOVE_APPS)
+    assert [c.args for c in sent.call_args_list] == [('redirect_disconnect_mode', 0),
+                                                     ('redirect_audio_on_disconnect', True)]
+    sent.reset_mock()
+    section._route_combo.setCurrentIndex(ev._ROUTE_LEAVE)
+    assert [c.args for c in sent.call_args_list] == [('redirect_audio_on_disconnect', False)]

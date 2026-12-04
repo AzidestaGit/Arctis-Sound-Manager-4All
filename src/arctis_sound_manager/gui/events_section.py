@@ -23,6 +23,7 @@ from typing import Any
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
                                QWidget)
+from arctis_sound_manager.gui.qt_widgets.no_wheel_combo import NoWheelComboBox
 
 import arctis_sound_manager.gui.theme as _theme
 from arctis_sound_manager.gui.components import (HEADPHONE_ICON, IMAGES_DIR, MIC_ICON,
@@ -57,6 +58,33 @@ _MIC_ON_CONNECTION = (1, 3)
 _MIC_ON_MUTE = (2, 3)
 _REDIRECT_CHANNELS = {0: 'redirect_channel_media', 1: 'redirect_channel_game',
                       2: 'redirect_channel_chat'}
+
+
+# "When the headset turns off" as ONE choice. It is stored as the same two
+# settings as before: redirect_audio_on_disconnect (on/off) and
+# redirect_disconnect_mode (0 move apps to the device, 1 keep apps on their
+# channels and swap the device). Nothing new is saved.
+_ROUTE_LEAVE, _ROUTE_MOVE_APPS, _ROUTE_SWAP = 0, 1, 2
+_ROUTE_LABELS = (
+    (_ROUTE_LEAVE, 'event_route_leave', "Leave the sound alone"),
+    (_ROUTE_MOVE_APPS, 'event_route_move_apps', "Move apps to the device below"),
+    (_ROUTE_SWAP, 'event_route_swap', "Keep apps where they are, swap the device"),
+)
+
+
+def route_choice(general: dict) -> int:
+    """The dropdown entry that matches the two saved settings."""
+    if not general.get('redirect_audio_on_disconnect', False):
+        return _ROUTE_LEAVE
+    return _ROUTE_MOVE_APPS if int(general.get('redirect_disconnect_mode', 1) or 0) == 0 else _ROUTE_SWAP
+
+
+def route_settings(choice: int, current_mode: int) -> list[tuple[str, int | bool]]:
+    """The settings to save for a dropdown entry. 'Leave' keeps the mode as it was."""
+    if choice == _ROUTE_LEAVE:
+        return [('redirect_audio_on_disconnect', False)]
+    return [('redirect_disconnect_mode', 0 if choice == _ROUTE_MOVE_APPS else 1),
+            ('redirect_audio_on_disconnect', True)]
 
 
 def _t(key: str, **values: str) -> str:
@@ -285,6 +313,8 @@ class QEventsSection(QWidget):
         self._autostart = self._read_autostart()
         self._autostart_toggle.set_state('right' if self._autostart else 'left')
 
+        route_row, self._route_combo = self._route_dropdown()
+
         self._rows = {
             'connect': _EventRow(HEADPHONE_ICON, [
                 panel('general', 'redirect_audio_on_connect', 'redirect_audio_on_connect_channel',
@@ -292,10 +322,9 @@ class QEventsSection(QWidget):
                               'redirect_audio_on_connect_channel': to_channel}),
                 *mic_rows(_MIC_CONNECTION_BIT)]),
             'disconnect': _EventRow(POWER_ICON, [
-                panel('general', 'redirect_audio_on_disconnect', 'redirect_audio_on_disconnect_device',
-                      'redirect_disconnect_mode', 'redirect_disconnect_surround',
-                      labels={'redirect_audio_on_disconnect': move,
-                              'redirect_audio_on_disconnect_device': to}),
+                route_row,
+                panel('general', 'redirect_audio_on_disconnect_device', 'redirect_disconnect_surround',
+                      labels={'redirect_audio_on_disconnect_device': to}),
                 *mic_rows(_MIC_CONNECTION_BIT)]),
             'mute': _EventRow(MIC_ICON, mic_rows(_MIC_MUTE_BIT)),
             'idle': _EventRow(CLOCK_ICON, [panel(
@@ -364,6 +393,10 @@ class QEventsSection(QWidget):
         device_icon = EARBUD_ICON if self._buds else HEADPHONE_ICON
         rows['connect'].set_icon(device_icon)
         rows['wear'].set_icon(device_icon)
+
+        self._route_combo.blockSignals(True)
+        self._route_combo.setCurrentIndex(route_choice(general))
+        self._route_combo.blockSignals(False)
 
         mode = int(general.get('micro_autoswitch', 0) or 0)
         for toggle, bit in self._mic_toggles:
@@ -455,6 +488,36 @@ class QEventsSection(QWidget):
         if settings.get('generic_device') is not None:
             for key in ('connect', 'disconnect', 'mute', 'idle', 'wear'):
                 rows[key].setVisible(False)
+
+    # ── When the headset turns off: one dropdown for two saved settings ──────
+
+    def _route_dropdown(self) -> tuple[QWidget, NoWheelComboBox]:
+        combo = NoWheelComboBox()
+        for value, key, fallback in _ROUTE_LABELS:
+            text = _t(key)
+            combo.addItem(fallback if text == key else text, value)
+        combo.currentIndexChanged.connect(self._on_route_changed)
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 4, 0, 4)
+        caption = QLabel(_t('event_route_caption') if _t('event_route_caption') != 'event_route_caption'
+                         else "Sound")
+        caption.setFixedWidth(200)
+        h.addWidget(caption)
+        h.addWidget(combo, 1)
+        return row, combo
+
+    def _on_route_changed(self, index: int) -> None:
+        general = self._settings.get('general') or {}
+        choice = self._route_combo.itemData(index)
+        mode = int(general.get('redirect_disconnect_mode', 1) or 0)
+        changes = route_settings(choice, mode)
+        for key, value in changes:
+            DbusWrapper.change_setting(key, value)
+        if general:
+            # Shown at once; the daemon's next push confirms it.
+            self._settings = {**self._settings, 'general': {**general, **dict(changes)}}
+            self._refresh()
 
     # ── Microphone switching: one bit per event of micro_autoswitch ──────────
 
