@@ -30,33 +30,47 @@ from arctis_sound_manager.gui.theme import (
     TEXT_SECONDARY,
 )
 
+# ── "Start here" box at the top of the page ───────────────────────────────────
+# What each sidebar page is for, in one line each. English is used for any
+# language that has no entry yet.
+START_HERE: dict[str, dict] = {
+    "en": {
+        "heading": "Start here",
+        "lines": [
+            "Channels: set the volume of games, chat, music and your speakers.",
+            "Equalizer: pick how things sound, like more bass or clearer voices.",
+            "Headset: battery, and what happens when the headset turns on or off.",
+            "Settings: language, look, and rarely needed extras. Help: this page.",
+        ],
+    },
+}
+
+
 # ── Help content (all languages) ──────────────────────────────────────────────
 
 HELP_CONTENT: dict[str, dict] = {
     "en": {
         "title": "Help",
-        "subtitle": "Arctis Sound Manager — User Manual",
+        "subtitle": "Arctis Sound Manager — how it works, in plain words",
         "sections": [
             {
                 "heading": "Overview",
                 "body": (
-                    "Arctis Sound Manager is a Linux application for configuring SteelSeries Arctis "
-                    "headsets. It communicates with your device via USB HID and exposes settings "
-                    "through a graphical interface and a system tray icon.\n\n"
-                    "The app runs as a background service (asm-daemon) managed by systemd, and a "
-                    "GUI front-end (asm-gui) that connects to it over D-Bus."
+                    "Arctis Sound Manager (ASM) lets you control your SteelSeries Arctis headset "
+                    "on Linux: volume per app, sound style (EQ), battery and more.\n\n"
+                    "It has two parts. A helper runs quietly in the background and talks to the "
+                    "headset. This window is where you change things. Closing the window does not "
+                    "stop the helper."
                 ),
             },
             {
                 "heading": "Getting started",
                 "body": (
-                    "1. Connect your SteelSeries headset or DAC via USB.\n"
-                    "2. Launch the app from your application menu or run asm-gui in a terminal.\n"
-                    "3. The system tray icon appears automatically. Click it to open the menu.\n"
-                    "4. The main window opens immediately on first launch. Closing it does not "
-                    "quit the tray — the app keeps running in the background.\n"
-                    "5. To open the window again, click the tray icon → Open App, or re-run "
-                    "asm-gui from the launcher."
+                    "1. Plug in your SteelSeries headset (or its USB box).\n"
+                    "2. Open Arctis Sound Manager from your app menu.\n"
+                    "3. A small ASM icon appears near the clock (the tray). Click it for a quick menu.\n"
+                    "4. Closing this window keeps ASM running near the clock.\n"
+                    "5. To open the window again, click that icon and pick Open App."
                 ),
             },
             {
@@ -109,7 +123,7 @@ HELP_CONTENT: dict[str, dict] = {
                     "an old output for that app.\n\n"
                     "The system tray menu → \"Bring audio to headset\" fixes this in one click. It "
                     "finds every application currently playing on a non-Arctis device and moves it "
-                    "back to your default Arctis sink; a notification tells you how many apps were "
+                    "back to your Arctis headset; a notification tells you how many apps were "
                     "moved. Applications already on a channel are left untouched.\n\n"
                     "It does not change a channel's own output: if you sent Media to another "
                     "device, that choice is kept. To bring a channel back, pick the headset on "
@@ -509,7 +523,7 @@ HELP_CONTENT: dict[str, dict] = {
                     "• Redirect audio on connect, and the channel the system default goes to "
                     "(Media, Game or Chat)\n\n"
                     "── General settings ──\n"
-                    "• Launch at startup — enables/disables the system tray autostart via systemd. "
+                    "• Launch at startup — starts ASM by itself when you log in. "
                     "When enabled, the tray icon appears automatically after login.\n"
                     "• Language — switch the interface language (EN / FR / ES).\n"
                     "• Chat/Mix Overlay — turning the ChatMix dial (or the Home page's bar) shows "
@@ -576,11 +590,11 @@ HELP_CONTENT: dict[str, dict] = {
                     "Arctis Sound Manager supports virtual 7.1 surround sound through PipeWire "
                     "and HeSuVi-compatible HRTF convolution filters.\n\n"
                     "── How it works ──\n"
-                    "A virtual 7.1 sink is created in PipeWire. Audio routed to it is processed "
-                    "by HRTF convolution (HeSuVi) and folded down to stereo for your headset.\n\n"
+                    "ASM makes a pretend 7.1 speaker set. Sound sent to it is turned "
+                    "into 3D sound for your two headset ears (HRTF: a model of how ears hear).\n\n"
                     "── Setup ──\n"
                     "Surround is configured automatically during the initial setup (asm-setup). "
-                    "A 'Virtual Surround Sink' will appear in your audio settings once setup "
+                    "A 'Virtual Surround Sink' device will appear in your audio settings once setup "
                     "is complete.\n\n"
                     "── Spatial Audio (Sonar) ──\n"
                     "When using Sonar EQ mode, the Game, Media and Aux channels can route through "
@@ -2698,6 +2712,14 @@ class HelpPage(QWidget):
                 background: transparent; padding: 0; border: none;
             }}
             QWidget#helpSep {{ background-color: {_theme.c('BORDER')}; border: none; }}
+            QWidget#helpStart {{
+                background-color: {_theme.c('BG_CARD')}; border-radius: {_theme.CARD_RADIUS}px;
+                border: 2px solid {_theme.c('ACCENT')};
+            }}
+            QLabel#helpStartLine {{
+                color: {_theme.c('TEXT_PRIMARY')}; font-size: 11pt;
+                background: transparent; padding: 0; border: none;
+            }}
             QLabel#helpBody {{
                 color: {_theme.c('TEXT_SECONDARY')}; font-size: 11pt;
                 background: transparent; padding: 0; border: none;
@@ -2720,6 +2742,7 @@ class HelpPage(QWidget):
 
         # Rebuild content
         self._clear_content()
+        self._add_start_here(START_HERE.get(lang, START_HERE["en"]))
         for section in data["sections"]:
             self._add_section(section["heading"], section["body"])
 
@@ -2731,6 +2754,27 @@ class HelpPage(QWidget):
                 # pass, and until then the old cards drew under the new ones.
                 item.widget().hide()
                 item.widget().deleteLater()
+
+    def _add_start_here(self, data: dict) -> None:
+        """The short "what is each page for" box above the manual."""
+        card = QWidget()
+        card.setObjectName("helpStart")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(6)
+        heading = QLabel(data["heading"])
+        heading.setObjectName("helpHeading")
+        layout.addWidget(heading)
+        for line in data["lines"]:
+            name, _, rest = line.partition(": ")
+            label = QLabel(f"<b>{name}</b>: {rest}" if rest else line)
+            label.setObjectName("helpStartLine")
+            label.setTextFormat(Qt.TextFormat.RichText)
+            label.setWordWrap(True)
+            layout.addWidget(label)
+        self._content_layout.addWidget(card)
+        self._content_layout.addSpacing(12)
 
     def _add_section(self, heading: str, body: str) -> None:
         # Section card — uses active-theme colors so apply_theme rebuilds correctly
