@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pulsectl
 
-from arctis_sound_manager import audio_reconfig, singleton
+from arctis_sound_manager import app_lists, audio_reconfig, singleton
 from arctis_sound_manager.constants import (DBUS_BUS_NAME,
                                             DBUS_STATUS_INTERFACE_NAME,
                                             DBUS_STATUS_OBJECT_PATH)
@@ -171,15 +171,7 @@ def _override_target(sink_name: str) -> str | None:
 _GAME_BINARIES = {"wine64-preloader", "wine-preloader", "wine", "wine64",
                    "proton", "gamescope", "reaper"}
 
-# Auto-routing: known browser application names → Media channel
-_BROWSER_APPS = {"Firefox", "Chromium", "Google Chrome", "Brave", "Vivaldi",
-                 "Opera", "Microsoft Edge", "Zen Browser", "LibreWolf",
-                 "Waterfox", "Tor Browser", "Floorp", "Mullvad Browser",
-                 "Thorium", "Chrome", "Ungoogled Chromium"}
-
-# Known VoIP / chat apps → Chat channel
-_CHAT_APPS = {"WEBRTC VoiceEngine", "Discord", "TeamSpeak", "Mumble",
-              "Element", "Signal"}
+# Auto-routing: Media and Chat app names live in app_lists.py (user-editable).
 
 
 def _pid_launched_by_steam(pid: str) -> bool:
@@ -213,9 +205,9 @@ def _auto_route(app: str, proplist: dict) -> str | None:
     binary = proplist.get("application.process.binary", "")
     if binary in _GAME_BINARIES:
         return "Arctis_Game"
-    if app in _BROWSER_APPS:
+    if app_lists.is_media_app(app, binary):
         return "Arctis_Media"
-    if app in _CHAT_APPS:
+    if app_lists.is_chat_app(app):
         return "Arctis_Chat"
     # After the browser/chat names, so a browser or Discord started from
     # Steam keeps its own channel.
@@ -1153,7 +1145,7 @@ def _process_tick(pulse: pulsectl.Pulse) -> None:
                 _pa_placed[key] = si.sink
         else:
             # App we neither auto-route nor have an override for (e.g. a
-            # browser not in _BROWSER_APPS that already sits on an Arctis
+            # browser not in the Media list that already sits on an Arctis
             # sink). Still record where it currently is, so a later manual
             # move (KDE mixer → another channel) is detected next tick and
             # saved as an override. Without this the move is never seen and
