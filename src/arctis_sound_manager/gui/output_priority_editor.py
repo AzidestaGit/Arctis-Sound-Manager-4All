@@ -17,11 +17,12 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
+    QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
     QVBoxLayout, QWidget,
 )
 
 from arctis_sound_manager import app_lists, output_priority
+from arctis_sound_manager.gui.qt_widgets.q_toggle import QToggle
 from arctis_sound_manager.i18n import I18n
 from arctis_sound_manager.power_status import HeadsetPower
 
@@ -291,7 +292,7 @@ def _read_flag(name: str) -> bool:
 
 
 class RoutingToggle(QWidget):
-    """A checkbox with a one-line plain hint under it."""
+    """An on/off switch with a one-line plain hint under it."""
 
     def __init__(self, setting: str, label_key: str, hint_key: str,
                  parent: QWidget | None = None, on_changed=None):
@@ -300,7 +301,7 @@ class RoutingToggle(QWidget):
         self._on_changed = on_changed
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 0)
-        self.box = QCheckBox(_t(label_key))
+        self.box = QToggle(is_checkbox=True, text=_t(label_key))
         self.box.setChecked(_read_flag(setting))
         hint = QLabel(_t(hint_key))
         hint.setWordWrap(True)
