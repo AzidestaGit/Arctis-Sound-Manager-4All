@@ -39,6 +39,7 @@ def channel(monkeypatch, tmp_path):
     )
 
     widget = sp.SonarChannelWidget("game")
+    widget._more_btn.setChecked(True)  # advanced controls sit behind the "More" fold
     widget._preset_bands = [EqBand(freq=100, gain=1.0)]
     widget._cur_bands = list(widget._preset_bands)
     widget._eq_widget.set_bands(widget._preset_bands)

@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QToolButton,
     QTabWidget,
     QSlider,
     QVBoxLayout,
@@ -55,6 +56,12 @@ _IMAGES_DIR = Path(__file__).parent / "images"
 
 def _t(key: str) -> str:
     return I18n.translate("ui", key)
+
+
+def _tp(key: str, fallback: str) -> str:
+    """Translate *key*; use the English *fallback* if the language has no such key."""
+    text = I18n.translate("ui", key)
+    return fallback if not text or text == key else text
 
 
 def _svg_icon(svg_name: str, color: str, size: int = 20) -> QIcon:
@@ -77,6 +84,7 @@ from arctis_sound_manager.gui.qt_widgets.no_wheel_combo import NoWheelComboBox
 from arctis_sound_manager.gui.qt_widgets.q_toggle import QToggle
 from arctis_sound_manager.system_deps_checker import _find_ladspa_plugin
 import arctis_sound_manager.gui.theme as _theme
+from arctis_sound_manager.gui.eq_simple import SIMPLE_PRESETS, matching_preset
 from arctis_sound_manager.gui.theme import (
     ACCENT,
     BG_BUTTON,
@@ -1819,6 +1827,69 @@ class SonarChannelWidget(QWidget):
         root.setContentsMargins(0, 8, 0, 0)
         root.setSpacing(16)
 
+        # ── Simple view (shown first) ─────────────────────────────────────────
+        # Plain-named presets plus the Bass / Voice / Treble sliders. Both only
+        # move the macro sliders, which already drive the EQ. Everything else
+        # (presets bar, curve, spatial audio, boost...) is behind "More" below.
+        simple_card = self._card()
+        scl_simple = QVBoxLayout(simple_card)
+        scl_simple.setContentsMargins(20, 16, 20, 16)
+        scl_simple.setSpacing(10)
+        simple_title = QLabel(_tp("eq_simple_title", "Make it sound the way you like"))
+        simple_title.setStyleSheet(
+            f"color: {TEXT_PRIMARY}; font-size: 12pt; font-weight: bold; background: transparent;")
+        scl_simple.addWidget(simple_title)
+        simple_intro = QLabel(_tp(
+            "eq_simple_intro",
+            "An equalizer (EQ) turns parts of the sound up or down. Bass is the low thumps. "
+            "Voice is people talking. Treble is the sharp high sounds. "
+            "Pick a style below, or move the sliders. Nothing here can hurt your headset."))
+        simple_intro.setWordWrap(True)
+        simple_intro.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 10pt; background: transparent;")
+        scl_simple.addWidget(simple_intro)
+
+        self._simple_btns: dict[str, QPushButton] = {}
+        simple_row = QHBoxLayout()
+        simple_row.setSpacing(8)
+        for _key, (_name, _hint, _vals) in SIMPLE_PRESETS.items():
+            btn = QPushButton(_tp(f"eq_simple_{_key}", _name))
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                f"QPushButton {{ background: {BG_BUTTON}; color: {TEXT_PRIMARY}; border: 1px solid {BORDER};"
+                f" border-radius: 6px; padding: 6px 12px; font-size: 10pt; }}"
+                f"QPushButton:hover {{ border-color: {ACCENT}; }}"
+                f"QPushButton:checked {{ background: {ACCENT}; color: #ffffff; border-color: {ACCENT}; }}")
+            btn.setToolTip(_tp(f"eq_simple_{_key}_hint", _hint))
+            btn.clicked.connect(lambda _c=False, v=_vals: self._macros.set_values(*v))
+            simple_row.addWidget(btn)
+            self._simple_btns[_key] = btn
+        simple_row.addStretch(1)
+        scl_simple.addLayout(simple_row)
+        self._simple_layout = scl_simple
+        root.addWidget(simple_card)
+
+        # ── "More" fold: every advanced control, closed by default ────────────
+        self._more_btn = QToolButton()
+        self._more_btn.setCheckable(True)
+        self._more_btn.setChecked(False)
+        self._more_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._more_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._more_btn.setStyleSheet(
+            f"QToolButton {{ color: {TEXT_SECONDARY}; background: transparent; border: none;"
+            f" font-size: 10pt; padding: 4px 2px; }}"
+            f"QToolButton:hover {{ color: {TEXT_PRIMARY}; }}")
+        self._more_body = QWidget()
+        self._more_body.setStyleSheet("background: transparent;")
+        more_layout = QVBoxLayout(self._more_body)
+        more_layout.setContentsMargins(0, 0, 0, 0)
+        more_layout.setSpacing(16)
+        self._more_body.setVisible(False)
+        self._more_btn.toggled.connect(self._on_more_toggled)
+        self._on_more_toggled(False)
+        root.addWidget(self._more_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        root.addWidget(self._more_body)
+
         # ── Preset bar card ───────────────────────────────────────────────────
         preset_card = self._card()
         pcl = QVBoxLayout(preset_card)
@@ -1828,7 +1899,8 @@ class SonarChannelWidget(QWidget):
         self._preset_bar.save_requested.connect(self._on_save_custom_preset)
         self._preset_bar.save_as_requested.connect(self._on_save_as_preset)
         self._preset_bar.macros_loaded.connect(
-            lambda b, v, a: self._macros.set_values(b, v, a, emit=False)
+            lambda b, v, a: (self._macros.set_values(b, v, a, emit=False),
+                             self._refresh_simple_buttons())
         )
         self._preset_bar.settings_loaded.connect(self._on_settings_loaded)
         pcl.addWidget(self._preset_bar)
@@ -1845,7 +1917,7 @@ class SonarChannelWidget(QWidget):
             self._passthrough_cb.toggled.connect(self._on_passthrough_toggled)
             pcl.addWidget(self._passthrough_cb)
 
-        root.addWidget(preset_card)
+        more_layout.addWidget(preset_card)
 
         # ── EQ curve card ─────────────────────────────────────────────────────
         eq_card = self._card()
@@ -1875,16 +1947,14 @@ class SonarChannelWidget(QWidget):
         self._eq_widget.bands_changed.connect(self._on_bands_changed)
         ecl.addWidget(self._eq_widget)
 
-        # Macro sliders
-        macro_sep = QLabel(_t("macro"))
-        macro_sep.setStyleSheet(f"color: {TEXT_SECONDARY}; font-size: 10pt; background: transparent;")
-        ecl.addWidget(macro_sep)
-
-        self._macros = _MacroSliders(channel, eq_card)
+        # Macro sliders (Bass / Voice / Treble): shown in the Simple card above.
+        self._macros = _MacroSliders(channel, simple_card)
         self._macros.macros_changed.connect(self._on_macros_changed)
-        ecl.addWidget(self._macros)
+        self._macros.macros_changed.connect(lambda *_: self._refresh_simple_buttons())
+        self._simple_layout.addWidget(self._macros)
+        self._refresh_simple_buttons()
 
-        root.addWidget(eq_card)
+        more_layout.addWidget(eq_card)
 
         # ── Settings card (game / chat / output) ─────────────────────────────
         if channel == "output":
@@ -1900,7 +1970,7 @@ class SonarChannelWidget(QWidget):
             scl = QVBoxLayout(settings_card)
             scl.setContentsMargins(0, 0, 0, 0)
             scl.addStretch(1)
-            root.addWidget(settings_card)
+            more_layout.addWidget(settings_card)
         elif channel in ("game", "chat", "media", "aux"):
             settings_card = QWidget()
             settings_card.setObjectName("settingsCard")
@@ -1954,7 +2024,7 @@ class SonarChannelWidget(QWidget):
             if channel in ("chat", "media", "output"):
                 scl.addStretch(1)
 
-            root.addWidget(settings_card)
+            more_layout.addWidget(settings_card)
 
         # Every tab is as tall as the tallest one (Media/Aux with Spatial Audio
         # expanded). Without this the spare height went into the cards — the
@@ -1971,6 +2041,17 @@ class SonarChannelWidget(QWidget):
 
         # Apply the currently-active theme on first paint.
         self.apply_theme()
+
+    def _on_more_toggled(self, open_: bool) -> None:
+        self._more_body.setVisible(open_)
+        label = _tp("eq_more", "More: presets, curve, spatial audio and more")
+        self._more_btn.setText(("▾ " if open_ else "▸ ") + label)
+
+    def _refresh_simple_buttons(self) -> None:
+        """Light up the style whose numbers match the sliders, if any."""
+        match = matching_preset(*self._macros.get_values())
+        for key, btn in self._simple_btns.items():
+            btn.setChecked(key == match)
 
     def _card(self) -> QWidget:
         w = QWidget()
