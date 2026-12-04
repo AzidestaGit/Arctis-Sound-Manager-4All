@@ -11,7 +11,7 @@ from __future__ import annotations
 # key -> (English fallback name, English fallback one-liner, (bass, voice, treble) in dB)
 # Keys are looked up in en.ini as eq_simple_<key> / eq_simple_<key>_hint.
 SIMPLE_PRESETS: dict[str, tuple[str, str, tuple[float, float, float]]] = {
-    "natural":  ("Natural", "No changes. The sound as it comes.", (0.0, 0.0, 0.0)),
+    "natural":  ("Natural", "No changes. Puts the sliders back to zero.", (0.0, 0.0, 0.0)),
     "bass":     ("More bass", "Stronger low thumps. Good for games and music.", (6.0, 0.0, 0.0)),
     "voices":   ("Clearer voices", "Makes talking easier to hear.", (-1.0, 5.0, 1.0)),
     "bright":   ("Brighter", "Sharper high sounds, like cymbals and footsteps.", (0.0, 0.0, 5.0)),

@@ -67,8 +67,8 @@ _REDIRECT_CHANNELS = {0: 'redirect_channel_media', 1: 'redirect_channel_game',
 _ROUTE_LEAVE, _ROUTE_MOVE_APPS, _ROUTE_SWAP = 0, 1, 2
 _ROUTE_LABELS = (
     (_ROUTE_LEAVE, 'event_route_leave', "Leave the sound alone"),
-    (_ROUTE_MOVE_APPS, 'event_route_move_apps', "Move apps to the device below"),
-    (_ROUTE_SWAP, 'event_route_swap', "Keep apps where they are, swap the device"),
+    (_ROUTE_MOVE_APPS, 'event_route_move_apps', "Move my apps to the device below"),
+    (_ROUTE_SWAP, 'event_route_swap', "Switch my sound to the device below (apps stay put)"),
 )
 
 
@@ -501,7 +501,7 @@ class QEventsSection(QWidget):
         h = QHBoxLayout(row)
         h.setContentsMargins(0, 4, 0, 4)
         caption = QLabel(_t('event_route_caption') if _t('event_route_caption') != 'event_route_caption'
-                         else "Sound")
+                         else "When it turns off")
         caption.setFixedWidth(200)
         h.addWidget(caption)
         h.addWidget(combo, 1)
