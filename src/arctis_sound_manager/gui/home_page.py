@@ -511,6 +511,8 @@ _CHANNEL_HINT_DEFAULTS = {
     "media": "Music and video",
     "aux": "Anything else",
     "output": "Your speakers or TV",
+    "system": "Alerts and notification beeps",
+    "mix": "All channels, one volume",
 }
 
 
@@ -2165,7 +2167,8 @@ class HomePage(QWidget):
         self._cards_layout.addWidget(self._ext_card, stretch=1)
         for _key, _card in (("master", self._master_card), ("game", self._game_card),
                             ("chat", self._chat_card), ("media", self._media_card),
-                            ("aux", self._aux_card), ("output", self._ext_card)):
+                            ("aux", self._aux_card), ("output", self._ext_card),
+                            ("system", self._system_card), ("mix", self._mix_card)):
             _card.set_hint(channel_hint(_key))
         self._init_stream_controls()
 
