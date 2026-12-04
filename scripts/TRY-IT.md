@@ -10,15 +10,15 @@ The bubble has three parts:
 - **Its own message line** (D-Bus). The trial app cannot talk to your normal app.
 
 ## Start it
-1. Open a terminal and go to the fork folder:
-   `cd "/home/azidesta/Applications (Personal)/Arctis-Sound-Manager-4All"`
-   (This is your fork. To try the combined branch, first run
-   `git worktree list` and use the folder shown for `integration/all`.)
+1. Open a terminal and go to the try-it folder:
+   `cd /home/azidesta/.kiro/crew/workspace-member-soundy/asm-try`
+   (This folder holds the combined branch, `integration/all`.)
 2. Run: `scripts/try-fork.sh`
    - It builds the Python tools the first time. This takes a few minutes and downloads about 500 MB.
    - Then the window opens. It shows "No device detected". That is normal here.
 
 This starts the window only. It cannot change your sound.
+Buttons that start or stop background services do nothing in this mode.
 
 ## Turn on Master mix
 1. Click **Settings** on the left.
@@ -44,7 +44,7 @@ This copies your settings into the bubble. The originals stay as they are.
 ## Undo
 - Turn the switch **Off** in Settings.
 - To wipe everything the trial made: `scripts/try-fork.sh --reset`
-  (This deletes only `~/.cache/asm-fork-try`.)
+  (This deletes only the `home`, `venv` and `shim` folders inside `~/.cache/asm-fork-try`.)
 
 ## Stop and go back to the normal app
 1. Close the trial window, or press `Ctrl+C` in the terminal.

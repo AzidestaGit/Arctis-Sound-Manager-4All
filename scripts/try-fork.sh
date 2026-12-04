@@ -28,8 +28,8 @@ for arg in "$@"; do
     --with-daemon) with_daemon=1 ;;
     --copy-settings) copy_settings=1 ;;
     --reset)
-      rm -rf "$TRY_HOME" "$VENV"
-      echo "Trial settings and venv removed from $TRY_ROOT. Your real settings were not touched."
+      rm -rf "$TRY_HOME" "$VENV" "$TRY_ROOT/shim"
+      echo "Trial settings and venv removed ($TRY_HOME and $VENV). Your real settings were not touched."
       exit 0 ;;
     -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "Unknown option: $arg (try --help)"; exit 2 ;;
@@ -79,6 +79,16 @@ export XDG_CACHE_HOME="$TRY_HOME/.cache"
 export XDG_DATA_HOME="$TRY_HOME/.local/share"
 export XDG_STATE_HOME="$TRY_HOME/.local/state"
 export PYTHONPATH="$REPO/src"
+[ "${ASM_TRY_OFFSCREEN:-0}" = 1 ] && export QT_QPA_PLATFORM=offscreen  # for testing without a screen
+# Window-only mode: the app's start/stop/enable buttons would otherwise reach YOUR real
+# systemd user services (they use the login session, not HOME). Put a do-nothing
+# "systemctl" first on PATH.
+if [ "$with_daemon" = 0 ]; then
+  mkdir -p "$TRY_ROOT/shim"
+  printf '#!/bin/sh\necho "trial: systemctl ignored" >&2\nexit 3\n' > "$TRY_ROOT/shim/systemctl"
+  chmod +x "$TRY_ROOT/shim/systemctl"
+  export PATH="$TRY_ROOT/shim:$PATH"
+fi
 export WITH_DAEMON="$with_daemon" PY="$VENV/bin/python"
 
 exec dbus-run-session -- bash -c '
