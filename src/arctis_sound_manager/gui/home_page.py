@@ -982,14 +982,14 @@ class AudioCard(QWidget):
         """)
 
     def enable_listeners(self, channel: str, get_options_fn, on_changed_cb=None) -> None:
-        """Enable the card's direct Listening Devices menu for *channel*."""
+        """Enable the card's direct "Also play on" menu for *channel*."""
         self._listeners_channel = channel
         self._listeners_options_fn = get_options_fn
         self._listeners_changed_cb = on_changed_cb
         self._listeners_btn.setToolTip(
             I18n.translate("ui", "add_listening_device")
             if I18n.translate("ui", "add_listening_device") != "add_listening_device"
-            else "Listening devices"
+            else "Also play on"
         )
         self._listeners_btn.show()
         self.refresh_listeners_badge()
@@ -1022,7 +1022,7 @@ class AudioCard(QWidget):
 
         if entries:
             menu._submenus = []
-            hdr = menu.addAction("Listening devices")
+            hdr = menu.addAction("Also play on")
             hdr.setEnabled(False)
             for entry in entries:
                 sink = entry["sink"]

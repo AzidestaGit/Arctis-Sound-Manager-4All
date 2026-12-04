@@ -358,6 +358,6 @@ def describe_channel_routing(
                 parts.append(l_name)
         for l_sink, _ in offline_listeners:
             parts.append(f"{label_map.get(l_sink, l_sink)} (offline)")
-        tooltip_lines.append(f"Listening devices: {', '.join(parts)}")
+        tooltip_lines.append(f"Also play on: {', '.join(parts)}")
 
     return short, "\n".join(tooltip_lines)

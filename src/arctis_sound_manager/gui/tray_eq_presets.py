@@ -26,7 +26,7 @@ SONAR_CHANNELS: list[tuple[str, str]] = [
     ("media",  "Media"),
     ("chat",   "Chat"),
     ("micro",  "Micro"),
-    ("output", "Output"),
+    ("output", "Speakers / HDMI"),
 ]
 
 logger = logging.getLogger(__name__)

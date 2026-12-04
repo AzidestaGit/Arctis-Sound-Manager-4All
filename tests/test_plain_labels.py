@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The plain-language labels in en.ini. Only display text changed; keys did not."""
+from __future__ import annotations
+
+import configparser
+from pathlib import Path
+
+import pytest
+
+from arctis_sound_manager.lang_sanitize import sanitize_ini_text
+
+EN = Path(__file__).parent.parent / "src" / "arctis_sound_manager" / "lang" / "en.ini"
+
+
+@pytest.fixture(scope="module")
+def en():
+    p = configparser.RawConfigParser(strict=True)
+    p.read_string(sanitize_ini_text(EN.read_text(encoding="utf-8")))
+    return p
+
+
+@pytest.mark.parametrize("section,key,text", [
+    ("ui", "devices", "Headset"),
+    ("ui", "master", "Headset volume"),
+    ("ui", "output", "Speakers / HDMI"),
+    ("ui", "listening_devices", "Also play on:"),
+    ("settings", "sonar_enabled", "Smart sound (Sonar)"),
+])
+def test_label_text(en, section, key, text):
+    assert en.get(section, key) == text

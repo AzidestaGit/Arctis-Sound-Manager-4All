@@ -88,7 +88,7 @@ class ChannelOutputSelector(QWidget):
         listeners_row.setContentsMargins(0, 0, 0, 0)
         listeners_row.setSpacing(6)
 
-        self._listeners_label = QLabel(_tr("listening_devices", "Listening devices:"))
+        self._listeners_label = QLabel(_tr("listening_devices", "Also play on:"))
         self._listeners_label.setStyleSheet(
             f"color: {_theme.c('TEXT_SECONDARY')}; background: transparent;")
         listeners_row.addWidget(self._listeners_label)
