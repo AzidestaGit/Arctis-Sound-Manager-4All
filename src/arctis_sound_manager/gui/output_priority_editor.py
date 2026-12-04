@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 
 from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
     QVBoxLayout, QWidget,
 )
 
@@ -262,15 +262,76 @@ class AppListEditor(QWidget):
             sib.refresh()
 
 
+def set_routing_flag(name: str, on: bool) -> None:
+    """Save an on/off routing setting and tell the daemon, like the Aux toggle.
+
+    Both writes: the file so the choice survives a restart even with the
+    daemon down, the D-Bus call so the daemon rebuilds the sinks now.
+    """
+    try:
+        from arctis_sound_manager.settings import GeneralSettings
+        gs = GeneralSettings.read_from_file()
+        setattr(gs, name, bool(on))
+        gs.write_to_file()
+    except Exception:
+        logger.warning("could not save %s", name, exc_info=True)
+    try:
+        from arctis_sound_manager.gui.dbus_wrapper import DbusWrapper
+        DbusWrapper.change_setting(name, bool(on))
+    except Exception:
+        logger.debug("could not tell the daemon about %s", name, exc_info=True)
+
+
+def _read_flag(name: str) -> bool:
+    try:
+        from arctis_sound_manager.settings import GeneralSettings
+        return bool(getattr(GeneralSettings.read_from_file(), name, False))
+    except Exception:
+        return False
+
+
+class RoutingToggle(QWidget):
+    """A checkbox with a one-line plain hint under it."""
+
+    def __init__(self, setting: str, label_key: str, hint_key: str,
+                 parent: QWidget | None = None, on_changed=None):
+        super().__init__(parent)
+        self._setting = setting
+        self._on_changed = on_changed
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 8, 0, 0)
+        self.box = QCheckBox(_t(label_key))
+        self.box.setChecked(_read_flag(setting))
+        hint = QLabel(_t(hint_key))
+        hint.setWordWrap(True)
+        layout.addWidget(self.box)
+        layout.addWidget(hint)
+        self.box.toggled.connect(self._toggled)
+
+    def _toggled(self, on: bool) -> None:
+        set_routing_flag(self._setting, on)
+        if self._on_changed is not None:
+            self._on_changed()
+
+
 class AudioRoutingSection(QWidget):
     """Everything in the Audio Routing card."""
 
-    def __init__(self, parent: QWidget | None = None, sinks_provider=current_sinks):
+    def __init__(self, parent: QWidget | None = None, sinks_provider=current_sinks,
+                 on_channels_changed=None):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.priority = OutputPriorityEditor(self, sinks_provider=sinks_provider)
+        self.master_toggle = RoutingToggle(
+            "master_mix_enabled", "master_mix_toggle", "master_mix_toggle_hint",
+            self, on_channels_changed)
+        self.system_toggle = RoutingToggle(
+            "system_channel_enabled", "system_sounds_toggle", "system_sounds_toggle_hint",
+            self, on_channels_changed)
         self.media_apps = AppListEditor("media", self)
         self.chat_apps = AppListEditor("chat", self)
-        for w in (self.priority, self.media_apps, self.chat_apps):
+        self.system_apps = AppListEditor("system", self)
+        for w in (self.priority, self.master_toggle, self.system_toggle,
+                  self.media_apps, self.chat_apps, self.system_apps):
             layout.addWidget(w)

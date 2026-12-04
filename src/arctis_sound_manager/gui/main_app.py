@@ -341,6 +341,8 @@ class QMainApp(QBaseDesktopApp):
             page.sig_theme_create.connect(self._open_theme_editor_new)
             page.sig_theme_edit.connect(self._open_theme_editor_edit)
             page.sig_update_result.connect(self._home_page.on_update_available)
+            page.sig_routing_channels_changed.connect(
+                self._home_page.apply_optional_cards_visibility)
         elif index == PAGE_THEME_EDITOR:
             page.sig_preview.connect(self._on_theme_preview)
             page.sig_saved.connect(self._on_theme_saved)

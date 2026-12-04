@@ -188,6 +188,7 @@ class DevicePage(QWidget):
     sig_theme_changed = Signal(str)
     sig_theme_create = Signal()
     sig_theme_edit = Signal(str)   # theme_id
+    sig_routing_channels_changed = Signal()  # System / Master mix switched
     sig_update_result = Signal(str, str, str)  # re-emits (version, url, wheel_url) from manual re-check
 
     def __init__(self, parent: QWidget | None = None):
@@ -336,7 +337,8 @@ class DevicePage(QWidget):
 
         # ── Audio routing: which device gets the sound, in order ──────────────
         from arctis_sound_manager.gui.output_priority_editor import AudioRoutingSection
-        self._audio_routing = AudioRoutingSection()
+        self._audio_routing = AudioRoutingSection(
+            on_channels_changed=self.sig_routing_channels_changed.emit)
         self._add_card(content_layout, "settings_group_audio").addWidget(self._audio_routing)
 
         # The headset's own settings (sidetone, mic volume, noise cancelling…)
