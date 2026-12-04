@@ -102,7 +102,7 @@ class DacPage(QWidget):
         self._content = content
         layout = QVBoxLayout(content)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        layout.setContentsMargins(36, 28, 36, 36)
+        layout.setContentsMargins(*_theme.PAGE_MARGINS)
         layout.setSpacing(0)
 
         self._section_dac = SectionTitle(I18n.translate("ui", "dac_settings"))

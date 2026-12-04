@@ -503,6 +503,13 @@ def c(key: str) -> str:
     return active_theme().get(key, THEMES["steelseries"].get(key, "#000000"))
 
 
+# ── Layout, shared by every page so they line up when you switch pages ────────
+# Space between the page edge and its content (left, top, right, bottom).
+PAGE_MARGINS = (36, 28, 36, 28)
+# Corner rounding of every card.
+CARD_RADIUS = 12
+
+
 # ── Backward-compat constants (pointing at steelseries theme) ──────────────────
 BG_MAIN          = THEMES["steelseries"]["BG_MAIN"]
 BG_SIDEBAR       = THEMES["steelseries"]["BG_SIDEBAR"]

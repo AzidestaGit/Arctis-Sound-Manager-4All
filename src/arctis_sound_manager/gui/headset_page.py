@@ -112,7 +112,7 @@ class HeadsetPage(QWidget):
         self._content = content
         layout = QVBoxLayout(content)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        layout.setContentsMargins(28, 20, 28, 24)
+        layout.setContentsMargins(*_theme.PAGE_MARGINS)
         layout.setSpacing(0)
 
         # Devices section: the title, and on its right the headset picker

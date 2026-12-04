@@ -4186,7 +4186,7 @@ class _StreamGuardBar(QFrame):
             QFrame#streamGuardBar {{
                 background-color: {_theme.c('BG_CARD')};
                 border: 1px solid {_theme.c('BORDER')};
-                border-radius: 10px;
+                border-radius: {_theme.CARD_RADIUS}px;
             }}
             QFrame#streamGuardBar QCheckBox {{
                 background: transparent;
@@ -4264,7 +4264,7 @@ class _AutoGamePresetBar(QFrame):
             QFrame#autoGamePresetBar {{
                 background-color: {_theme.c('BG_CARD')};
                 border: 1px solid {_theme.c('BORDER')};
-                border-radius: 10px;
+                border-radius: {_theme.CARD_RADIUS}px;
             }}
         """)
         self._title.setStyleSheet(
@@ -4288,7 +4288,7 @@ def _channel_tabs_qss() -> str:
     return f"""
         QTabWidget::pane {{
             border: 1px solid {_theme.c('BORDER')};
-            border-radius: 10px;
+            border-radius: {_theme.CARD_RADIUS}px;
             background: transparent;
             top: -1px;
             padding: 12px;

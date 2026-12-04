@@ -539,12 +539,12 @@ class AudioCard(QWidget):
 
         self._icon: SvgIconWidget | None = None
         if svg_path:
-            self._icon = SvgIconWidget(svg_path, accent_color, size=36, width=48)
+            self._icon = SvgIconWidget(svg_path, accent_color, size=30, width=36)  # smaller: leaves room for the full name
             header_layout.addWidget(self._icon)
 
         self._name_lbl = _ElidedLabel(channel_name)
         self._name_lbl.setStyleSheet(
-            f"color: {accent_color}; font-size: 14pt; font-weight: normal; background: transparent;"
+            f"color: {accent_color}; font-size: 13pt; font-weight: normal; background: transparent;"
         )
         header_layout.addWidget(self._name_lbl)
         top_layout.addWidget(header_row)
@@ -763,7 +763,7 @@ class AudioCard(QWidget):
         self._apply_normal_style()
         # Channel name and icon take the card's (possibly new) accent
         self._name_lbl.setStyleSheet(
-            f"color: {self._accent}; font-size: 14pt; font-weight: normal; background: transparent;"
+            f"color: {self._accent}; font-size: 13pt; font-weight: normal; background: transparent;"
         )
         if self._icon is not None:
             self._icon.set_color(self._accent)
@@ -1931,7 +1931,7 @@ class HomePage(QWidget):
         self._last_device_name: str = ""
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(36, 28, 36, 28)
+        root.setContentsMargins(*_theme.PAGE_MARGINS)
         root.setSpacing(0)
         root.setAlignment(Qt.AlignmentFlag.AlignTop)
 

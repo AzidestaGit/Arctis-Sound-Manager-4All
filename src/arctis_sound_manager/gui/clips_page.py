@@ -322,7 +322,7 @@ class ClipsPage(QWidget):
         self._editor_open = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(24, 20, 24, 20)
+        root.setContentsMargins(*_theme.PAGE_MARGINS)
         root.setSpacing(14)
 
         # ── title row ─────────────────────────────────────────────────────────

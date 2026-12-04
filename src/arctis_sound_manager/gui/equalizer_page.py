@@ -633,7 +633,7 @@ class EqualizerPage(QWidget):
         self._worker: _ToggleWorker | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(36, 28, 36, 28)
+        root.setContentsMargins(*_theme.PAGE_MARGINS)
         root.setSpacing(0)
 
         self._eq_title = SectionTitle(I18n.translate('ui', 'equalizer'))

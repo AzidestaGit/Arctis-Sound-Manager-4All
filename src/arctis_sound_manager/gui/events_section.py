@@ -115,7 +115,7 @@ def _row_qss() -> str:
     return base + f"""
         QFrame#eventRow {{
             background-color: {c('BG_MAIN')}; border: 1px solid {c('BORDER')};
-            border-radius: 10px;
+            border-radius: {_theme.CARD_RADIUS}px;
         }}
         QLabel#eventTitle {{ color: {c('TEXT_PRIMARY')}; font-size: 11.5pt; font-weight: bold; }}
         QLabel#eventWhen {{ color: {c('TEXT_SECONDARY')}; font-size: 9pt; }}

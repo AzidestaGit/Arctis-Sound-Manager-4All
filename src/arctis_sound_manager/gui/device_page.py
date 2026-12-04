@@ -212,7 +212,7 @@ class DevicePage(QWidget):
         self._content = content
         content_layout = QVBoxLayout(content)
         content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        content_layout.setContentsMargins(28, 20, 28, 24)
+        content_layout.setContentsMargins(*_theme.PAGE_MARGINS)
         content_layout.setSpacing(8)
         self._settings_groups: list[QSettingsWidget] = []
         self._cards: list[SettingsCard] = []

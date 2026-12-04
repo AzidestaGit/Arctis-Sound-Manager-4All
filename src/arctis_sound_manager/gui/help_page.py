@@ -2690,7 +2690,7 @@ class HelpPage(QWidget):
         self._content_widget.setStyleSheet(f"""
             QWidget#helpContent {{ background-color: {_theme.c('BG_MAIN')}; }}
             QWidget#helpCard {{
-                background-color: {_theme.c('BG_CARD')}; border-radius: 10px;
+                background-color: {_theme.c('BG_CARD')}; border-radius: {_theme.CARD_RADIUS}px;
                 border: 1px solid {_theme.c('BORDER')};
             }}
             QLabel#helpHeading {{
