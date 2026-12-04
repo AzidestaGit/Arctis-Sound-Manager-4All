@@ -39,7 +39,8 @@ OVERRIDES_FILE = Path.home() / ".config" / "arctis_manager" / "routing_overrides
 # and treats interchangeably wherever "is this app on an Arctis channel?" is
 # asked. Arctis_Media used to be missing here (only Game/Chat were listed),
 # which made repatriation asymmetric between channels.
-ARCTIS_VIRTUAL_SINKS = {"Arctis_Game", "Arctis_Chat", "Arctis_Media", "effect_input.sonar"}
+ARCTIS_VIRTUAL_SINKS = {"Arctis_Game", "Arctis_Chat", "Arctis_Media", "Arctis_System",
+                        "Arctis_Master", "effect_input.sonar"}
 
 def _is_asm_channel(sink_name: str) -> bool:
     """True when *sink_name* is one of ASM's channels, not the hardware.
@@ -521,6 +522,17 @@ def live_channel_sinks(present_sinks: set[str], sinks: list | None = None) -> se
     Channels with active external listening devices stay live too.
     """
     live = _endpoint_swap_channels(present_sinks, sinks)
+    # The output priority list sends every channel (or the Master mix) to the
+    # first device that is on. With the headset off, a non-headset device on
+    # the list that is present keeps every channel alive.
+    try:
+        from arctis_sound_manager import output_priority
+        if output_priority.pick_output(
+                output_priority.load_output_priority(), False, present_sinks):
+            live.update(_CHANNEL_SINKS.values())
+            live.update(n for n in ("Arctis_System", "Arctis_Master") if n in present_sinks)
+    except Exception:
+        pass
     try:
         from arctis_sound_manager import channel_listeners
         for ch, entries in channel_listeners.load_channel_listeners().items():

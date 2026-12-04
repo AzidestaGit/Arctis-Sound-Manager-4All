@@ -543,6 +543,34 @@ def _aux_enabled() -> bool:
         return False
 
 
+MASTER_SINK = "Arctis_Master"
+# The channels that join the Master mix when it is on. Output is not one of
+# them: it is the "send this to the TV" channel and keeps its own device.
+MASTER_MEMBERS = ("game", "chat", "media", "aux", "system")
+
+
+def _master_mix_enabled() -> bool:
+    """Whether "Mix everything into one Master output" is on. Read per call,
+    like :func:`_aux_enabled`, so turning it off takes effect on the next tick."""
+    try:
+        from arctis_sound_manager.settings import GeneralSettings
+        return bool(GeneralSettings.read_from_file().master_mix_enabled)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _spatial_device(destination: str, data: list | None = None) -> str:
+    """The real device behind *destination*, for surround decisions.
+
+    A channel feeding the Master mix still has to decide HeSuVi vs. stereo
+    downmix vs. 7.1 pass-through by the device Master ends on, not by the
+    Master sink itself (which is 8 channels and would read as a receiver).
+    """
+    if destination == MASTER_SINK:
+        return channel_destination("master", data)
+    return destination
+
+
 def _streamer_mode_enabled() -> bool:
     """Whether Streamer mode (the independent OBS mix) is switched on.
 
@@ -713,6 +741,14 @@ def channel_destination(channel: str, data: list | None = None) -> str:
     from arctis_sound_manager.pw_utils import (
         fallback_disconnect_sink_node, pw_node_exists, resolve_sink_node_name,
     )
+
+    # Master mix on: every member channel goes into Master, and only Master
+    # picks a device (by the rest of this function, as channel "master").
+    # Skipped while the Master sink is not in the graph yet, so turning the
+    # setting on never leaves a channel linked to nothing.
+    if (channel in MASTER_MEMBERS and _master_mix_enabled()
+            and pw_node_exists(MASTER_SINK, data)):
+        return MASTER_SINK
 
     physical = (_get_physical_out_chat() if channel == "chat"
                 else _get_physical_out_game())
@@ -4319,11 +4355,12 @@ def _channel_spatial_plan(
         _auto_spatial_state.pop(channel, None)
 
     destination = channel_destination(channel, data)
+    device = _spatial_device(destination, data)
     physical = _get_physical_out_game()
     rule = routing_rules.evaluate_channel_rule(channel, data)
     if rule and rule.get("surround") is not None:
         enabled = bool(rule["surround"])
-    elif enabled and destination and physical and destination != physical:
+    elif enabled and device and physical and device != physical:
         _, _, _, surround_on_fallback = _read_disconnect_routing_settings()
         if not surround_on_fallback:
             enabled = False
@@ -4408,7 +4445,8 @@ def _spatial_eq_target(
     """
     from arctis_sound_manager.pw_utils import node_input_channel_count, pw_node_exists
 
-    channels = node_input_channel_count(destination, data) if destination else None
+    device = _spatial_device(destination, data) if destination else ""
+    channels = node_input_channel_count(device, data) if device else None
     if channels is not None and channels > 2:
         # The output places the channels itself; the speaker levels still
         # apply, through their own 8ch stage when one is set and it is up.
