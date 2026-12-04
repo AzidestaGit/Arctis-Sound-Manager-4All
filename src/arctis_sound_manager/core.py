@@ -26,6 +26,8 @@ from arctis_sound_manager.config import (CommandTransport,
                                          load_device_configurations,
                                          parsed_status)
 from arctis_sound_manager.constants import (PULSE_AUX_NODE_NAME,
+                                            PULSE_MASTER_NODE_NAME,
+                                            PULSE_SYSTEM_NODE_NAME,
                                             PULSE_CHAT_NODE_NAME,
                                             PULSE_GAME_NODE_NAME,
                                             PULSE_MEDIA_NODE_NAME,
@@ -398,6 +400,16 @@ def _resolve_direct_loopback_targets(
 
 class CoreEngine:
     logger: logging.Logger
+
+    def _optional_channel_flags(self) -> dict[str, bool]:
+        """Which opt-in channels make_specs() should build (Aux, System, Master)."""
+        gs = getattr(self, 'general_settings', None)
+        return {
+            "aux": bool(getattr(gs, 'aux_enabled', False)),
+            "system": bool(getattr(gs, 'system_channel_enabled', False)),
+            "master": bool(getattr(gs, 'master_mix_enabled', False)),
+        }
+
     device_configurations: list[DeviceConfiguration]
     pa_audio_manager: PulseAudioManager
     usb_devices_monitor: USBDevicesMonitor
@@ -769,8 +781,7 @@ class CoreEngine:
             physical_game=physical_game,
             physical_chat=physical_chat,
             device_name=dev_name,
-            aux=bool(getattr(getattr(self, 'general_settings', None),
-                          'aux_enabled', False)),
+            **self._optional_channel_flags(),
         )
         # Every loopback process is about to be replaced: this is a new device
         # session. Bumping the counter tells the watchdog to drop the anti-flap
@@ -1132,8 +1143,7 @@ class CoreEngine:
                 physical_game=physical_game,
                 physical_chat=physical_chat,
                 device_name=dev_name,
-                aux=bool(getattr(getattr(self, 'general_settings', None),
-                              'aux_enabled', False)),
+                **self._optional_channel_flags(),
             )
             recreated = [s for s in specs if s.channel != "chat"]
             snapshot = self._snapshot_sink_streams([s.capture_name for s in recreated])
@@ -1261,8 +1271,7 @@ class CoreEngine:
                 physical_game=physical_game,
                 physical_chat=physical_chat,
                 device_name=dev_name,
-                aux=bool(getattr(getattr(self, 'general_settings', None),
-                              'aux_enabled', False)),
+                **self._optional_channel_flags(),
             )
             for spec in specs:
                 if spec.channel == channel:
@@ -4276,7 +4285,7 @@ class CoreEngine:
     # "…SteelSeries_Arctis_GameBuds_X…" (#269).
     _ARCTIS_OWNED_SINK_NAMES = (
         PULSE_GAME_NODE_NAME, PULSE_CHAT_NODE_NAME, PULSE_MEDIA_NODE_NAME,
-        PULSE_AUX_NODE_NAME,
+        PULSE_AUX_NODE_NAME, PULSE_SYSTEM_NODE_NAME, PULSE_MASTER_NODE_NAME,
         'effect_input.sonar-game-eq',
         'effect_input.sonar-chat-eq',
         'effect_input.sonar-media-eq',

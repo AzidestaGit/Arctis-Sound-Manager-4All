@@ -77,6 +77,12 @@ PULSE_CHAT_NODE_NAME = 'Arctis_Chat'
 
 PULSE_AUX_NODE_NAME = 'Arctis_Aux'
 
+PULSE_SYSTEM_NODE_NAME = 'Arctis_System'
+"""The optional System sounds channel (notification and event sounds)."""
+
+PULSE_MASTER_NODE_NAME = 'Arctis_Master'
+"""The optional Master mix: every channel joins here, then goes to one device."""
+
 STEELSERIES_VENDOR_ID = 0x1038
 
 SETTINGS_FOLDER = _XDG_CONFIG / 'arctis_manager' / 'settings'
