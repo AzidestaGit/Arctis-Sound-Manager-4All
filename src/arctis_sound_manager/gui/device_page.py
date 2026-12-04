@@ -334,6 +334,11 @@ class DevicePage(QWidget):
 
         self._add_settings_group(interface, _INTERFACE_KEYS)
 
+        # ── Audio routing: which device gets the sound, in order ──────────────
+        from arctis_sound_manager.gui.output_priority_editor import OutputPriorityEditor
+        self._output_priority = OutputPriorityEditor()
+        self._add_card(content_layout, "settings_group_audio").addWidget(self._output_priority)
+
         # The headset's own settings (sidetone, mic volume, noise cancelling…)
         # live on the Headset page, next to the headset they change. This page
         # keeps what belongs to the app.
