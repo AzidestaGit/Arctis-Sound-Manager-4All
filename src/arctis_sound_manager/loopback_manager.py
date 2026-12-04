@@ -226,11 +226,29 @@ DEFAULT_SINKS: list[dict] = [
         "sonar_target": "effect_input.sonar-aux-eq",
         "description":  "Aux",
     },
+    # Opt-in too. No EQ of their own: both always feed a device, resolved
+    # live by channel_destination(). shortcut: no EQ on System or Master,
+    # add a filter-chain stage if someone asks for one.
+    {
+        "channel":      "system",
+        "capture_name": "Arctis_System",
+        "playback_name": "Arctis_System_sink_out",
+        "sonar_target": "",
+        "description":  "System sounds",
+    },
+    # Last on purpose: every other channel links into it.
+    {
+        "channel":      "master",
+        "capture_name": "Arctis_Master",
+        "playback_name": "Arctis_Master_sink_out",
+        "sonar_target": "",
+        "description":  "Master",
+    },
 ]
 
 # The channel nobody gets unless they ask. Kept as a name rather than "the last
 # entry" so the two places that need to know cannot drift apart.
-OPTIONAL_CHANNELS = ("aux",)
+OPTIONAL_CHANNELS = ("aux", "system", "master")
 
 
 # ── Command builder ──────────────────────────────────────────────────────────
@@ -900,6 +918,8 @@ def make_specs(
     physical_chat: str,
     device_name: str = "Arctis",
     aux: bool = False,
+    system: bool = False,
+    master: bool = False,
 ) -> list[LoopbackSpec]:
     """Build the three standard Arctis LoopbackSpec objects.
 
@@ -933,9 +953,14 @@ def make_specs(
         # An opt-in channel that was not asked for produces no loopback at all,
         # rather than a sink nothing routes to: an empty channel in every
         # application's output list is worse than no channel.
-        if sink["channel"] in OPTIONAL_CHANNELS and not aux:
+        wanted = {"aux": aux, "system": system, "master": master}
+        if sink["channel"] in OPTIONAL_CHANNELS and not wanted[sink["channel"]]:
             continue
-        if sonar:
+        if not sink["sonar_target"]:
+            # A device target, never an EQ: _resolve_direct_loopback_targets
+            # then picks the live device on every tick, in both modes.
+            target = physical_game
+        elif sonar:
             target = sink["sonar_target"]
         elif sink["channel"] == "chat":
             target = physical_chat
@@ -949,6 +974,8 @@ def make_specs(
             description=f"{device_name} {sink['description']}",
             # Only into an 8-channel EQ. Simple mode links straight to the
             # stereo device, and Chat's EQ is stereo.
-            surround=sonar and sink["channel"] != "chat",
+            # Master takes 7.1 in Sonar mode so a 5.1/7.1 device still gets
+            # every channel; System sounds are stereo.
+            surround=sonar and sink["channel"] not in ("chat", "system"),
         ))
     return specs

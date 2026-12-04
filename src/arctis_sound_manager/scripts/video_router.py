@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pulsectl
 
-from arctis_sound_manager import audio_reconfig, singleton
+from arctis_sound_manager import app_lists, audio_reconfig, singleton
 from arctis_sound_manager.constants import (DBUS_BUS_NAME,
                                             DBUS_STATUS_INTERFACE_NAME,
                                             DBUS_STATUS_OBJECT_PATH)
@@ -39,7 +39,8 @@ OVERRIDES_FILE = Path.home() / ".config" / "arctis_manager" / "routing_overrides
 # and treats interchangeably wherever "is this app on an Arctis channel?" is
 # asked. Arctis_Media used to be missing here (only Game/Chat were listed),
 # which made repatriation asymmetric between channels.
-ARCTIS_VIRTUAL_SINKS = {"Arctis_Game", "Arctis_Chat", "Arctis_Media", "effect_input.sonar"}
+ARCTIS_VIRTUAL_SINKS = {"Arctis_Game", "Arctis_Chat", "Arctis_Media", "Arctis_System",
+                        "Arctis_Master", "effect_input.sonar"}
 
 def _is_asm_channel(sink_name: str) -> bool:
     """True when *sink_name* is one of ASM's channels, not the hardware.
@@ -171,15 +172,7 @@ def _override_target(sink_name: str) -> str | None:
 _GAME_BINARIES = {"wine64-preloader", "wine-preloader", "wine", "wine64",
                    "proton", "gamescope", "reaper"}
 
-# Auto-routing: known browser application names → Media channel
-_BROWSER_APPS = {"Firefox", "Chromium", "Google Chrome", "Brave", "Vivaldi",
-                 "Opera", "Microsoft Edge", "Zen Browser", "LibreWolf",
-                 "Waterfox", "Tor Browser", "Floorp", "Mullvad Browser",
-                 "Thorium", "Chrome", "Ungoogled Chromium"}
-
-# Known VoIP / chat apps → Chat channel
-_CHAT_APPS = {"WEBRTC VoiceEngine", "Discord", "TeamSpeak", "Mumble",
-              "Element", "Signal"}
+# Auto-routing: Media and Chat app names live in app_lists.py (user-editable).
 
 
 def _pid_launched_by_steam(pid: str) -> bool:
@@ -208,14 +201,58 @@ def _pid_launched_by_steam(pid: str) -> bool:
     return False
 
 
+# (monotonic time read, value): the setting is read at most every few seconds,
+# not on every stream of every tick.
+_system_channel_cache: tuple[float, bool] = (-1e9, False)
+_SYSTEM_CHANNEL_TTL = 5.0
+
+
+def _system_channel_on() -> bool:
+    """Whether the optional System sounds channel is switched on."""
+    global _system_channel_cache
+    now = time.monotonic()
+    if now - _system_channel_cache[0] < _SYSTEM_CHANNEL_TTL:
+        return _system_channel_cache[1]
+    try:
+        from arctis_sound_manager.settings import GeneralSettings
+        on = bool(GeneralSettings.read_from_file().system_channel_enabled)
+    except Exception:  # noqa: BLE001
+        on = False
+    _system_channel_cache = (now, on)
+    return on
+
+
+def _is_system_sound(app: str, binary: str, proplist: dict) -> bool:
+    """A notification or event sound: tagged media.role=event, or a known name."""
+    if str(proplist.get("media.role", "")).lower() == "event":
+        return True
+    return app_lists.is_system_app(app, binary)
+
+
+def _remember_auto_route(app: str, proplist: dict, auto: str) -> bool:
+    """Whether to save an auto-route as the app's override.
+
+    Not for a System sound caught only by media.role=event: a browser or a
+    game can tag one beep as an event, and saving it would pin all of that
+    app's sound to System for good.
+    """
+    if auto != "Arctis_System":
+        return True
+    return app_lists.is_system_app(app, proplist.get("application.process.binary", ""))
+
+
 def _auto_route(app: str, proplist: dict) -> str | None:
     """Return an Arctis sink name for an app based on heuristics, or None."""
     binary = proplist.get("application.process.binary", "")
     if binary in _GAME_BINARIES:
         return "Arctis_Game"
-    if app in _BROWSER_APPS:
+    # Only while the channel exists: with it off these sounds keep going
+    # wherever they went before, and nothing is saved for them.
+    if _system_channel_on() and _is_system_sound(app, binary, proplist):
+        return "Arctis_System"
+    if app_lists.is_media_app(app, binary):
         return "Arctis_Media"
-    if app in _CHAT_APPS:
+    if app_lists.is_chat_app(app):
         return "Arctis_Chat"
     # After the browser/chat names, so a browser or Discord started from
     # Steam keeps its own channel.
@@ -529,6 +566,17 @@ def live_channel_sinks(present_sinks: set[str], sinks: list | None = None) -> se
     Channels with active external listening devices stay live too.
     """
     live = _endpoint_swap_channels(present_sinks, sinks)
+    # The output priority list sends every channel (or the Master mix) to the
+    # first device that is on. With the headset off, a non-headset device on
+    # the list that is present keeps every channel alive.
+    try:
+        from arctis_sound_manager import output_priority
+        if output_priority.pick_output(
+                output_priority.load_output_priority(), False, present_sinks):
+            live.update(_CHANNEL_SINKS.values())
+            live.update(n for n in ("Arctis_System", "Arctis_Master") if n in present_sinks)
+    except Exception:
+        pass
     try:
         from arctis_sound_manager import channel_listeners
         for ch, entries in channel_listeners.load_channel_listeners().items():
@@ -1134,8 +1182,9 @@ def _process_tick(pulse: pulsectl.Pulse) -> None:
                 wanted = auto
             elif auto:
                 log.info("Auto-route: '%s' -> %s", app, auto)
-                overrides[key] = auto
-                save_overrides(overrides)
+                if _remember_auto_route(app, si.proplist, auto):
+                    overrides[key] = auto
+                    save_overrides(overrides)
                 wanted = auto
 
         if wanted is not None and not _reachable(wanted):
@@ -1153,7 +1202,7 @@ def _process_tick(pulse: pulsectl.Pulse) -> None:
                 _pa_placed[key] = si.sink
         else:
             # App we neither auto-route nor have an override for (e.g. a
-            # browser not in _BROWSER_APPS that already sits on an Arctis
+            # browser not in the Media list that already sits on an Arctis
             # sink). Still record where it currently is, so a later manual
             # move (KDE mixer → another channel) is detected next tick and
             # saved as an override. Without this the move is never seen and
@@ -1249,8 +1298,9 @@ def _process_tick(pulse: pulsectl.Pulse) -> None:
                     )
             if auto:
                 log.info("Auto-route (native): '%s' -> %s", app, auto)
-                overrides[key] = auto
-                save_overrides(overrides)
+                if _remember_auto_route(app, s.get("props", {}), auto):
+                    overrides[key] = auto
+                    save_overrides(overrides)
                 wanted = auto
 
         if wanted is not None and not _reachable(wanted):

@@ -121,7 +121,9 @@ from arctis_sound_manager.channel_volumes import save_channel_volume
 from arctis_sound_manager.constants import (PULSE_AUX_NODE_NAME,
                                             PULSE_CHAT_NODE_NAME,
                                             PULSE_GAME_NODE_NAME,
-                                            PULSE_MEDIA_NODE_NAME)
+                                            PULSE_MASTER_NODE_NAME,
+                                            PULSE_MEDIA_NODE_NAME,
+                                            PULSE_SYSTEM_NODE_NAME)
 from arctis_sound_manager.gui.tray_eq_presets import (SonarPresetApplier,
                                                       current_eq_mode,
                                                       get_sonar_active_preset,
@@ -146,6 +148,8 @@ GAME_SINK_NAME  = PULSE_GAME_NODE_NAME
 CHAT_SINK_NAME  = PULSE_CHAT_NODE_NAME
 MEDIA_SINK_NAME = PULSE_MEDIA_NODE_NAME
 AUX_SINK_NAME   = PULSE_AUX_NODE_NAME
+SYSTEM_SINK_NAME = PULSE_SYSTEM_NODE_NAME
+MIX_SINK_NAME    = PULSE_MASTER_NODE_NAME
 STEELSERIES_VENDOR_ID = "0x1038"
 
 
@@ -366,6 +370,34 @@ def card_min_width(count: int) -> int:
     if count <= 1:
         return CARD_MIN_WIDTH
     return min(CARD_MIN_WIDTH, (CARD_ROW_BUDGET - CARD_GAP * (count - 1)) // count)
+
+
+def _read_setting_flag(name: str) -> bool:
+    """A bool GeneralSettings field, False when the file cannot be read."""
+    try:
+        from arctis_sound_manager.settings import GeneralSettings
+        return bool(getattr(GeneralSettings.read_from_file(), name, False))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def master_mix_readout(sinks, sink_inputs, mix_present: bool) -> tuple[str, str]:
+    """``(label, tooltip)`` for the Master mix card: where everything plays.
+
+    The GUI has no headset state of its own (that lives in the daemon), so
+    this reads where Master's own output stream is playing instead of
+    guessing it. No extra pw-dump: both lists are already fetched each tick.
+    """
+    hint = I18n.translate("ui", "master_mix_hint")
+    if not mix_present:
+        return I18n.translate("ui", "master_mix_starting"), hint
+    out = next((si for si in sink_inputs
+                if (getattr(si, "proplist", None) or {}).get("node.name")
+                == f"{MIX_SINK_NAME}_sink_out"), None)
+    sink = next((s for s in sinks if out is not None and s.index == out.sink), None)
+    if sink is None:
+        return I18n.translate("ui", "master_mix_nowhere"), hint
+    return "→ " + (getattr(sink, "description", "") or sink.name), hint
 
 
 def _read_aux_enabled() -> bool:
@@ -2104,6 +2136,28 @@ class HomePage(QWidget):
         self._aux_card.setVisible(False)
         self._cards_layout.addWidget(self._aux_card, stretch=1)
 
+        # System sounds and the Master mix: opt-in from Settings > Audio
+        # Routing, hidden until switched on, built once like Aux.
+        self._system_card = AudioCard(I18n.translate("ui", "system_sounds"),
+                                      _theme.c("COLOR_AUX2"), AUX_ICON)
+        self._system_card.set_on_change(
+            lambda v: self._apply_volume(getattr(self, "_sink_system", None), v))
+        self._system_card.set_on_drop(
+            lambda si, app, pid: self._on_stream_drop(si, app, pid, SYSTEM_SINK_NAME))
+        self._system_card.enable_listeners("system", self._listener_device_options,
+                                           self._on_card_listeners_changed)
+        self._system_card.setVisible(False)
+        self._cards_layout.addWidget(self._system_card, stretch=1)
+
+        self._mix_card = AudioCard(I18n.translate("ui", "master_mix"),
+                                   _theme.c("COLOR_MASTER"), HEADPHONE_ICON)
+        self._mix_card.set_on_change(
+            lambda v: self._apply_volume(getattr(self, "_sink_mix", None), v))
+        self._mix_card.enable_listeners("master", self._listener_device_options,
+                                        self._on_card_listeners_changed)
+        self._mix_card.setVisible(False)
+        self._cards_layout.addWidget(self._mix_card, stretch=1)
+
         # External output card (HDMI, sound card, USB speakers, etc.)
         self._ext_card = AudioCard(I18n.translate("ui", "output"), _theme.c("COLOR_HDMI"), HDMI_ICON)
         self._ext_card.set_on_change(self._on_ext_volume_changed)
@@ -2212,6 +2266,7 @@ class HomePage(QWidget):
         chatmix_bar_outer_layout.addStretch(1)
 
         self._apply_aux_visibility(_read_aux_enabled())
+        self.apply_optional_cards_visibility()
         self._apply_output_visibility(_read_output_channel_visible())
         self._apply_streamer_visibility(_read_streamer_mode())
         for channel in _read_hidden_channels():
@@ -2437,12 +2492,15 @@ class HomePage(QWidget):
         self._chat_card._accent = color_chat
         self._media_card._accent = color_aux
         self._aux_card._accent = _theme.c("COLOR_AUX2")
+        self._system_card._accent = _theme.c("COLOR_AUX2")
+        self._mix_card._accent = color_master
         self._ext_card._accent = color_hdmi
         self._master_card._accent = color_master
 
         self._mic_card._accent = _theme.c("COLOR_MIC")
         for card in (self._game_card, self._chat_card, self._media_card,
-                     self._aux_card, self._master_card, self._ext_card, self._mic_card):
+                     self._aux_card, self._system_card, self._mix_card,
+                     self._master_card, self._ext_card, self._mic_card):
             card.apply_theme(t)
 
         # The ChatMix bar's fill mirrors the channel sliders' colours (#269)
@@ -3067,6 +3125,7 @@ class HomePage(QWidget):
                 aux_pct = round(sink_aux.volume.value_flat * 100)
                 self._aux_card.set_volume(aux_pct)
                 self._sink_aux = sink_aux
+            self._poll_optional_cards(sinks)
 
             try:
                 self._sync_chatmix_bar(mix_stream_levels(pulse))
@@ -3122,7 +3181,9 @@ class HomePage(QWidget):
             # Empty while the optional channel is off, which _update_apps
             # already reads as "no rows".
             sinks_aux   = _channel_sinks(sinks, AUX_SINK_NAME)
+            sinks_system = _channel_sinks(sinks, SYSTEM_SINK_NAME)
             sink_inputs = pulse.sink_input_list()
+            self._show_mix_target(sinks, sink_inputs)
             pulse_app_names = {si.proplist.get("application.name", "") for si in sink_inputs}
             rows_by_card = {
                 id(self._game_card):  self._update_apps(sink_inputs, sinks_game,  self._game_card),
@@ -3131,6 +3192,7 @@ class HomePage(QWidget):
                 # Aux was missing from this list entirely, so its card never
                 # listed anything routed to it (#209).
                 id(self._aux_card):   self._update_apps(sink_inputs, sinks_aux,   self._aux_card),
+                id(self._system_card): self._update_apps(sink_inputs, sinks_system, self._system_card),
             }
             if sink_ext is not None:
                 # Include both the physical sink and the EQ sink so apps
@@ -3327,7 +3389,8 @@ class HomePage(QWidget):
         from its AUX port, setting the hardware device as the system default is
         a sensible choice, and it made every application invisible to ASM.
         """
-        channels = (GAME_SINK_NAME, CHAT_SINK_NAME, MEDIA_SINK_NAME, AUX_SINK_NAME)
+        channels = (GAME_SINK_NAME, CHAT_SINK_NAME, MEDIA_SINK_NAME, AUX_SINK_NAME,
+                    SYSTEM_SINK_NAME, MIX_SINK_NAME)
         prefixes = ("effect_input.sonar-", "effect_input.virtual-surround")
         indices = {s.index for s in sinks
                    if s.name in channels or s.name.startswith(prefixes)}
@@ -3494,6 +3557,7 @@ class HomePage(QWidget):
             CHAT_SINK_NAME:  self._chat_card,
             MEDIA_SINK_NAME: self._media_card,
             AUX_SINK_NAME:   self._aux_card,
+            SYSTEM_SINK_NAME: getattr(self, "_system_card", None),
         }
 
         per_card: dict[int, list] = {}
@@ -3834,6 +3898,7 @@ class HomePage(QWidget):
         for channel in ("mic", "master", "game", "chat", "media"):
             self._apply_channel_visibility(channel, channel not in hidden)
         self._apply_aux_visibility(_read_aux_enabled())
+        self.apply_optional_cards_visibility()
         self._apply_output_visibility(_read_output_channel_visible())
         self._apply_streamer_visibility(_read_streamer_mode())
 
@@ -4052,7 +4117,32 @@ class HomePage(QWidget):
 
     def _all_cards(self) -> tuple:
         return (self._game_card, self._chat_card, self._media_card,
-                self._aux_card, self._master_card, self._ext_card)
+                self._aux_card, self._system_card, self._mix_card,
+                self._master_card, self._ext_card)
+
+    # ── System sounds and Master mix (opt-in, Settings > Audio Routing) ──────
+
+    def apply_optional_cards_visibility(self) -> None:
+        """Show the System and Master mix cards while their setting is on."""
+        self._system_card.setVisible(_read_setting_flag("system_channel_enabled"))
+        self._mix_card.setVisible(_read_setting_flag("master_mix_enabled"))
+        self._fit_cards_to_row()
+        self._refresh_app_tag_buttons()
+
+    def _poll_optional_cards(self, sinks) -> None:
+        """Volume of the System and Master mix sinks, and where Master plays."""
+        for name, card, attr in ((SYSTEM_SINK_NAME, self._system_card, "_sink_system"),
+                                 (MIX_SINK_NAME, self._mix_card, "_sink_mix")):
+            sink = next((s for s in sinks if s.name == name), None)
+            setattr(self, attr, sink)
+            if sink is not None:
+                card.set_volume(round(sink.volume.value_flat * 100))
+
+    def _show_mix_target(self, sinks, sink_inputs) -> None:
+        if self._mix_card.isHidden():
+            return
+        label, tip = master_mix_readout(sinks, sink_inputs, self._sink_mix is not None)
+        self._mix_card.set_live_routing(label, tip)
 
     def _apply_volume(self, sink, value: int):
         pulse = self._get_pulse()

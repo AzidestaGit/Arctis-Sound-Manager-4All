@@ -396,6 +396,15 @@ class GeneralSettings(JsonSerializable):
     # output list, and one more filter stage running for nothing.
     aux_enabled: bool = False
 
+    # Notification and event sounds on a channel of their own. Off unless
+    # asked for, like Aux: a new sink changes where those sounds play.
+    system_channel_enabled: bool = False
+
+    # Mix every channel into one Master sink that then goes to the device
+    # the output priority list picks. Off by default: when off, the routing
+    # is exactly what it was before this setting existed.
+    master_mix_enabled: bool = False
+
     # Streamer mode: a second, independent mix of Game/Chat/Media/Aux and the
     # processed Mic, published as a virtual Audio/Source for OBS (see
     # stream_mix.py). Off by default: it adds a 27-input filter-chain that

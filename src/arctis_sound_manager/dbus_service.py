@@ -614,6 +614,23 @@ class ArctisManagerDbusSettingsService(ServiceInterface):
                              name='asm-output-balance', daemon=True).start()
             return True
 
+        # The System sounds channel and the Master mix: same shape as Aux. Each
+        # creates or removes a loopback, so the sinks are rebuilt at once.
+        if setting in ('system_channel_enabled', 'master_mix_enabled'):
+            gs = self.core_engine.general_settings
+            if not isinstance(value, bool):
+                self.logger.error('SetSetting %s: expected bool, got %r', setting, value)
+                return False
+            setattr(gs, setting, value)
+            gs.write_to_file()
+            self.logger.info("%s set to %r — reconfiguring virtual sinks", setting, value)
+            threading.Thread(
+                target=self.core_engine.configure_virtual_sinks,
+                name='asm-optional-channel-toggle',
+                daemon=True,
+            ).start()
+            return True
+
         if setting == 'aux_enabled':
             gs = self.core_engine.general_settings
             if not isinstance(value, bool):

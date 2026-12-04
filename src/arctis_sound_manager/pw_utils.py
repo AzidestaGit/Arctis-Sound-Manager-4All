@@ -1537,6 +1537,8 @@ _CHANNEL_SINKS = {
     "Arctis_Chat": "chat",
     "Arctis_Media": "media",
     "Arctis_Aux": "aux",
+    "Arctis_System": "system",
+    "Arctis_Master": "master",
     "effect_input.sonar-output-eq": "output",
 }
 
