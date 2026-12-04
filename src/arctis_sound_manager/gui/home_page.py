@@ -16,6 +16,7 @@ from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QIcon, QPainter, QPe
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
+    QGraphicsOpacityEffect,
     QCheckBox,
     QHBoxLayout,
     QLabel,
@@ -1200,12 +1201,25 @@ class AudioCard(QWidget):
         # The slider stays where it was, locked: the channel is gone for now,
         # its volume is not changed. Dropped to 0 it read as "the volume was
         # turned down" when the headset was unplugged (it comes back as it was).
-        self._pct_label.setText("—")
+        # The whole card is greyed and says "Offline", so it reads as "not
+        # here right now" rather than "broken" or "muted".
+        offline = I18n.translate("status_values", "offline")
+        self._pct_label.setText("Offline" if not offline or offline == "offline" else offline)
         self._slider.setEnabled(False)
         self._level_meter.reset()
+        if self.graphicsEffect() is None:
+            effect = QGraphicsOpacityEffect(self)
+            effect.setOpacity(0.45)
+            self.setGraphicsEffect(effect)
+
+    def is_offline(self) -> bool:
+        return self.graphicsEffect() is not None
 
     def set_connected(self):
         self._slider.setEnabled(True)
+        self.setGraphicsEffect(None)
+        if self._pct_label.text() not in ("—",) and not self._pct_label.text().endswith("%"):
+            self._pct_label.setText(f"{self._slider.value()}%")
 
     def add_app_tag(self, app_name: str, si_index: int, pid: int, bg_color: str = "#333333",
                     hint: tuple = ("", "", "")):

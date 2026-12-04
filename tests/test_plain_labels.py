@@ -39,3 +39,19 @@ def test_channel_hint_falls_back_to_english_when_key_missing():
     from arctis_sound_manager.gui.home_page import channel_hint
     assert channel_hint("media")  # never empty for a known channel
     assert channel_hint("nope") == ""
+
+
+def test_offline_card_is_greyed_and_says_offline_then_recovers():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from arctis_sound_manager.gui.home_page import AudioCard
+    card = AudioCard("Game", "#ffffff")
+    card.set_volume(40)
+    card.set_disconnected()
+    assert card.is_offline()
+    assert card._pct_label.text() == "Offline"
+    assert not card._slider.isEnabled()
+    card.set_connected()
+    assert not card.is_offline()
+    assert card._pct_label.text() == "40%"
+    assert card._slider.isEnabled()
