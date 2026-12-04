@@ -529,24 +529,26 @@ class AudioCard(QWidget):
         top_layout.setSpacing(8)
         top_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
-        # Header row: icon + name
+        # Header: icon on top, name under it. Side by side, longer names such
+        # as "Headset volume" were cut to "Headset v…" on a normal screen.
         header_row = QWidget()
         header_row.setStyleSheet("background: transparent;")
-        header_layout = QHBoxLayout(header_row)
+        header_layout = QVBoxLayout(header_row)
         header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(8)
+        header_layout.setSpacing(4)
         header_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
 
         self._icon: SvgIconWidget | None = None
         if svg_path:
-            self._icon = SvgIconWidget(svg_path, accent_color, size=30, width=36)  # smaller: leaves room for the full name
-            header_layout.addWidget(self._icon)
+            self._icon = SvgIconWidget(svg_path, accent_color, size=30, width=36)
+            header_layout.addWidget(self._icon, alignment=Qt.AlignmentFlag.AlignHCenter)
 
         self._name_lbl = _ElidedLabel(channel_name)
+        self._name_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         self._name_lbl.setStyleSheet(
             f"color: {accent_color}; font-size: 13pt; font-weight: normal; background: transparent;"
         )
-        header_layout.addWidget(self._name_lbl)
+        header_layout.addWidget(self._name_lbl, alignment=Qt.AlignmentFlag.AlignHCenter)
         top_layout.addWidget(header_row)
 
         # One plain line saying what this channel is for (set_hint). Hidden

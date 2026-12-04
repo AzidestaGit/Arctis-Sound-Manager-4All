@@ -101,7 +101,7 @@ class ClipsInstallPage(QWidget):
         body = QWidget()
         scroll.setWidget(body)
         root = QVBoxLayout(body)
-        root.setContentsMargins(40, 32, 40, 32)
+        root.setContentsMargins(*_theme.PAGE_MARGINS)
         root.setSpacing(16)
         root.setAlignment(Qt.AlignmentFlag.AlignTop)
 
