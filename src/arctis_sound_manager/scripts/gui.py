@@ -334,6 +334,10 @@ def main():
         )
         sys.exit(4)
 
+    # Hover tips open above the pointer (flip below at the top screen edge).
+    from arctis_sound_manager.gui.tooltip_above import install as _install_tooltips
+    _install_tooltips(app)
+
     # ── Desktop identity ──────────────────────────────────────────────────────
     #
     # The portals identify an application by its desktop entry, and Qt only
