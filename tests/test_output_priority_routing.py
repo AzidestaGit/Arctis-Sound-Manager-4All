@@ -101,3 +101,26 @@ def test_disconnect_fallback_uses_the_list():
 def test_disconnect_fallback_without_list_is_old_behaviour():
     device_state.set_headset_online(False)
     assert _fake_core([HEADSET, TV])() == TV
+
+
+def _listeners(present, listeners):
+    with patch.object(s2p, "_get_physical_out_game", return_value=HEADSET), \
+         patch.object(s2p, "_get_physical_out_chat", return_value=CHAT_PCM), \
+         patch("arctis_sound_manager.channel_listeners.get_channel_listeners",
+               return_value=listeners), \
+         patch("arctis_sound_manager.routing_rules.evaluate_channel_rule", return_value=None), \
+         patch("arctis_sound_manager.pw_utils.pw_node_exists",
+               side_effect=lambda name, data=None: name in present):
+        return s2p._channel_listeners_split("media", TV)
+
+
+def test_arctis_listener_skipped_while_headset_off_but_dac_present():
+    device_state.set_headset_online(False)
+    entries = [{"sink": HEADSET, "surround": False}, {"sink": PEBBLE, "surround": False}]
+    assert _listeners([HEADSET, PEBBLE], entries) == ([PEBBLE], [])
+
+
+def test_arctis_listener_kept_while_headset_on():
+    device_state.set_headset_online(True)
+    entries = [{"sink": HEADSET, "surround": False}, {"sink": PEBBLE, "surround": False}]
+    assert _listeners([HEADSET, PEBBLE], entries) == ([HEADSET, PEBBLE], [])

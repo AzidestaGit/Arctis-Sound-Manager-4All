@@ -761,6 +761,14 @@ def channel_destination(channel: str, data: list | None = None) -> str:
     return physical
 
 
+def _is_arctis_sink(sink: str) -> bool:
+    """True when *sink* is an Arctis headset output (so only on while it is linked)."""
+    from arctis_sound_manager import output_priority
+    if "SteelSeries" in sink or sink in (_get_physical_out_game(), _get_physical_out_chat()):
+        return True
+    return any(e["arctis"] and e["sink"] == sink for e in output_priority.load_output_priority())
+
+
 def _channel_listeners_split(
     channel: str, primary_dest: str, data: list | None = None,
 ) -> tuple[list[str], list[str]]:
@@ -785,6 +793,10 @@ def _channel_listeners_split(
         if not sink or sink == primary_dest or sink in seen_out:
             continue
         if not pw_node_exists(sink, data):
+            continue
+        # The DAC sink stays in the graph after the headset powers off, so a
+        # listener on the headset itself must also wait for the radio link.
+        if not device_state.is_headset_online() and _is_arctis_sink(sink):
             continue
         seen_out.add(sink)
         if entry.get("surround", False):
