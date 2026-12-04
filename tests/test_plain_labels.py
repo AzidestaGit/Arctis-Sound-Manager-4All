@@ -28,3 +28,14 @@ def en():
 ])
 def test_label_text(en, section, key, text):
     assert en.get(section, key) == text
+
+
+def test_hint_keys_exist_for_each_channel(en):
+    for ch in ("master", "game", "chat", "media", "aux", "output"):
+        assert en.get("ui", f"hint_{ch}").strip()
+
+
+def test_channel_hint_falls_back_to_english_when_key_missing():
+    from arctis_sound_manager.gui.home_page import channel_hint
+    assert channel_hint("media")  # never empty for a known channel
+    assert channel_hint("nope") == ""

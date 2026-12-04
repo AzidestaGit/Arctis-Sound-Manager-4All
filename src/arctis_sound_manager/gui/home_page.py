@@ -471,6 +471,23 @@ class _ElidedLabel(QLabel):
         super().setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, width))
 
 
+_CHANNEL_HINT_DEFAULTS = {
+    "master": "Same knob as on the headset",
+    "game": "Games",
+    "chat": "Voice chat apps",
+    "media": "Music and video",
+    "aux": "Anything else",
+    "output": "Your speakers or TV",
+}
+
+
+def channel_hint(channel: str) -> str:
+    """Plain one-liner for a channel. English fallback if the key is missing."""
+    key = f"hint_{channel}"
+    text = I18n.translate("ui", key)
+    return _CHANNEL_HINT_DEFAULTS.get(channel, "") if not text or text == key else text
+
+
 class AudioCard(QWidget):
     """
     Vertical card with:
@@ -530,6 +547,17 @@ class AudioCard(QWidget):
         )
         header_layout.addWidget(self._name_lbl)
         top_layout.addWidget(header_row)
+
+        # One plain line saying what this channel is for (set_hint). Hidden
+        # until a hint is given, so cards without one look as before.
+        self._hint_lbl = QLabel()
+        self._hint_lbl.setWordWrap(True)
+        self._hint_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self._hint_lbl.setStyleSheet(
+            f"color: {_theme.c('TEXT_SECONDARY')}; font-size: 8pt; background: transparent;"
+        )
+        self._hint_lbl.hide()
+        top_layout.addWidget(self._hint_lbl)
 
 
         # Volume percentage label
@@ -771,6 +799,11 @@ class AudioCard(QWidget):
 
     def set_name(self, name: str):
         self._name_lbl.set_full_text(name)
+
+    def set_hint(self, text: str):
+        """Show a short plain-words line under the channel name."""
+        self._hint_lbl.setText(text)
+        self._hint_lbl.setVisible(bool(text))
 
     def set_on_drop(self, callback):
         self._on_drop_callback = callback
@@ -2060,6 +2093,10 @@ class HomePage(QWidget):
         self._ext_card.set_on_change(self._on_ext_volume_changed)
         self._ext_card.set_on_drop(self._on_stream_drop_ext)
         self._cards_layout.addWidget(self._ext_card, stretch=1)
+        for _key, _card in (("master", self._master_card), ("game", self._game_card),
+                            ("chat", self._chat_card), ("media", self._media_card),
+                            ("aux", self._aux_card), ("output", self._ext_card)):
+            _card.set_hint(channel_hint(_key))
         self._init_stream_controls()
 
 
