@@ -27,7 +27,8 @@ class QDualState(QWidget):
         self.on_text = on_text
 
         self.status_label = QLabel(self.on_text if init_state == 'right' else self.off_text)
-        self.toggle = QToggle(parent=self, is_checkbox=(accent or not on_text))
+        # It writes its own words in status_label, so the switch shows none.
+        self.toggle = QToggle(parent=self, is_checkbox=(accent or not on_text), show_word=not on_text)
         self.toggle.setChecked(init_state == 'right')
         self.toggle.checkStateChanged.connect(self.checkStateChanged)
         self.toggle.checkStateChanged.connect(self._on_state_changed)

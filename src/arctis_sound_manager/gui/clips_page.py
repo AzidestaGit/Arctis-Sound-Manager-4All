@@ -344,6 +344,9 @@ class ClipsPage(QWidget):
         self._power_lbl.setStyleSheet(
             f"color: {_theme.c('TEXT_SECONDARY')}; font-size: 10pt; "
             f"background: transparent;")
+        # The switch now writes On/Off beside itself; this label stays for the
+        # state it reports but is no longer shown twice.
+        self._power_lbl.hide()
         header.addWidget(self._power_lbl)
 
         # QToggle, the switch the Sonar page uses everywhere, rather than a
@@ -555,7 +558,7 @@ class ClipsPage(QWidget):
         # be armed by hand is armed after the moment worth keeping. It is a
         # switch rather than a rule for the people who would rather decide
         # themselves when their screen is being read.
-        self._autostart = QCheckBox(_tr(
+        self._autostart = QToggle(is_checkbox=True, text=_tr(
             "clips_autostart", "Capture automatically while a game is running"))
         self._autostart.setToolTip(_tr(
             "clips_autostart_hint",

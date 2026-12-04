@@ -1911,7 +1911,7 @@ class SonarChannelWidget(QWidget):
         # greyed out because they no longer affect anything.
         self._passthrough_cb: QCheckBox | None = None
         if channel == "output":
-            self._passthrough_cb = QCheckBox(_t("output_passthrough"))
+            self._passthrough_cb = QToggle(is_checkbox=True, text=_t("output_passthrough"))
             self._passthrough_cb.setToolTip(_t("output_passthrough_hint"))
             self._passthrough_cb.setChecked(_load_output_passthrough())
             self._passthrough_cb.toggled.connect(self._on_passthrough_toggled)
@@ -2710,7 +2710,7 @@ class SpatialAudioWidget(QWidget):
         detail_layout.setContentsMargins(0, 0, 0, 0)
         detail_layout.setSpacing(12)
 
-        self._auto_cb = QCheckBox(_t("spatial_auto"))
+        self._auto_cb = QToggle(is_checkbox=True, text=_t("spatial_auto"))
         self._auto_cb.setToolTip(_t("spatial_auto_hint"))
         self._auto_cb.setChecked(bool(self._state.get("auto", False)))
         self._auto_cb.toggled.connect(self._on_auto)
@@ -3887,7 +3887,7 @@ class _NoiseGateCard(QWidget):
         root.addLayout(seuil_row)
 
         # Auto checkbox
-        self._auto_cb = QCheckBox(_t("noise_gate_auto"))
+        self._auto_cb = QToggle(is_checkbox=True, text=_t("noise_gate_auto"))
         self._auto_cb.setChecked(state["noiseGate"]["auto"])
         self._auto_cb.toggled.connect(self._on_auto)
         root.addWidget(self._auto_cb)
