@@ -85,7 +85,19 @@ export PYTHONPATH="$REPO/src"
 # "systemctl" first on PATH.
 if [ "$with_daemon" = 0 ]; then
   mkdir -p "$TRY_ROOT/shim"
-  printf '#!/bin/sh\necho "trial: systemctl ignored" >&2\nexit 3\n' > "$TRY_ROOT/shim/systemctl"
+  # Questions (is-active, status, show, ...) go to the real systemctl, so the
+  # window sees your real services. Anything that changes a service is ignored.
+  REAL_SYSTEMCTL="$(command -v systemctl || echo /usr/bin/systemctl)"
+  cat > "$TRY_ROOT/shim/systemctl" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in
+    start|stop|restart|reload|try-restart|reload-or-restart|try-reload-or-restart|enable|disable|mask|unmask|kill|reset-failed|daemon-reload|daemon-reexec|link|edit|revert|preset|isolate|set-environment|unset-environment|import-environment|add-wants|add-requires)
+      echo "trial: systemctl \$a ignored" >&2; exit 3 ;;
+  esac
+done
+exec "$REAL_SYSTEMCTL" "\$@"
+EOF
   chmod +x "$TRY_ROOT/shim/systemctl"
   export PATH="$TRY_ROOT/shim:$PATH"
 fi
